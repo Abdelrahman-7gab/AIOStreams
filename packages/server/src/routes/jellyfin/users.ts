@@ -14,6 +14,8 @@ import {
   sessionKeyFor,
   msToTicks,
   WatchSessionRepository,
+  onTagPicker,
+  tagsAllow,
   buildMediaStreams,
   resolveByItem,
   resolveByPlaySession,
@@ -253,10 +255,17 @@ export async function authenticationResult(
   };
 }
 
-/** A hidden profile sees only itself; a hidden owner is only off the picker. */
+/**
+ * A hidden profile sees only itself; a hidden owner is only off the picker.
+ * A profile with tags sees only the profiles sharing one of them.
+ */
 export function listedFor(caller: Profile, profile: Profile): boolean {
   if (caller.id === profile.id) return true;
-  return (isOwner(caller) || !caller.hidden) && !profile.hidden;
+  return (
+    (isOwner(caller) || !caller.hidden) &&
+    !profile.hidden &&
+    tagsAllow(caller.tags, profile.tags)
+  );
 }
 
 /** The owner first; an API key lists every profile it can act as. */
@@ -271,7 +280,10 @@ function allUsers(
     .map((p) => userDto(uuid, userData, p, opts));
 }
 
-/** A personal address lists its own profile, any other picker everyone not hidden. */
+/**
+ * A personal address lists its own profile, a tag's address the profiles with
+ * that tag, any other picker everyone not hidden.
+ */
 export function pickerListed(
   mount: PickerMount,
   userData: UserData
@@ -279,7 +291,7 @@ export function pickerListed(
   return profilesOf(userData).filter((p) =>
     mount.profile
       ? p.id === mount.profile && !isOwner(p) && p.hidden
-      : !p.hidden
+      : !p.hidden && onTagPicker(mount.tag, p)
   );
 }
 
@@ -371,7 +383,9 @@ async function pickerTarget(
   if (!userData) return null;
   if (!mount.profile) {
     const profile = profileByName(userData, name);
-    return profile ? { userData, profile } : null;
+    return profile && onTagPicker(mount.tag, profile)
+      ? { userData, profile }
+      : null;
   }
   const profile = profileById(userData, mount.profile);
   if (!profile || isOwner(profile) || !profile.hidden) return null;
@@ -478,7 +492,7 @@ router.post(
         uuid.toLowerCase()
         ? ownerOf(userData)
         : null);
-    if (!profile) {
+    if (!profile || !onTagPicker(mount?.tag, profile)) {
       res.status(401).json({ Message: 'Invalid username or password' });
       return;
     }
