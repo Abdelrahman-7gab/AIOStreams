@@ -3,6 +3,7 @@ import * as constants from '../utils/constants.js';
 import { config } from '../config/index.js';
 import { MEDIA_INFO_BACKFILL_SOURCES } from '../config/schema/media-info.js';
 import { WD1_KEY_REGEX } from '../release-blocklist/keys.js';
+import { RESERVED_TAGS, TAG_PATTERN } from '../jellyfin/tags.js';
 
 /**
  * Stream Expression Language string with a runtime-configurable maximum length
@@ -137,6 +138,23 @@ export function isProfileLockHash(value: string): boolean {
 
 const PROFILE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 
+/** Groups a profile is in: `/jellyfin/<tag>` lists that group, and a tagged profile sees only its groups. */
+const ProfileTagsSchema = z
+  .array(
+    z
+      .string()
+      .regex(
+        TAG_PATTERN,
+        'A tag is 1-32 lowercase letters, digits or "-", starting with a letter or digit.'
+      )
+      .refine((tag) => !RESERVED_TAGS.has(tag), {
+        message:
+          'That tag can’t be used: the server already uses that address (like "web", "u" or "p").',
+      })
+  )
+  .max(10, 'At most 10 tags per profile.')
+  .optional();
+
 /** The first, with id `''`, is the owner. */
 const ProfileSchema = z.object({
   // Names the DB partition, so a rename must not touch it.
@@ -162,6 +180,7 @@ const ProfileSchema = z.object({
     .string()
     .regex(/^[a-z0-9]{10,32}$/)
     .optional(),
+  tags: ProfileTagsSchema,
   /** A PIN's bcrypt hash; a plain PIN sent here is hashed when the config is saved. */
   lock: z
     .string()

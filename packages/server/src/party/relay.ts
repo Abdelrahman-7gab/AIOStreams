@@ -28,6 +28,7 @@ import {
   type PlaylistItem,
   type SavedGroup,
   type SharedMessage,
+  tagsAllow,
 } from '@aiostreams/core';
 import { isTrustedIp } from '../middlewares/ip.js';
 import { userForToken, type TokenUser } from '../routes/jellyfin/context.js';
@@ -75,6 +76,8 @@ interface Home {
   uuid: string;
   userId: string;
   hidden: boolean;
+  /** The host's tags: a tagged profile lists only parties a tag-mate hosts. */
+  tags?: string[];
   code: string;
   host: string;
   avatar?: string;
@@ -610,6 +613,7 @@ function homeOf(user: TokenUser | null, code: string | undefined): Home | null {
     uuid: user.uuid,
     userId: user.userId,
     hidden: isSeparate(user.profile),
+    tags: user.profile.tags?.slice(),
     code,
     host: profileName(user.userData, user.profile),
     avatar: user.profile.avatar,
@@ -1112,7 +1116,11 @@ export async function listedParties(user: TokenUser): Promise<PartyListing[]> {
     const visible =
       home.hidden || isSeparate(user.profile)
         ? home.userId === user.userId
-        : instance || home.uuid === user.uuid;
+        : home.uuid === user.uuid &&
+            home.userId !== user.userId &&
+            !tagsAllow(user.profile.tags, home.tags)
+          ? false
+          : instance || home.uuid === user.uuid;
     if (!visible || party.lock.joins) continue;
     out.push({
       party: party.id,

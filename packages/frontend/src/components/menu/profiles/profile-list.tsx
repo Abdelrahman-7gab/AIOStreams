@@ -102,6 +102,128 @@ function PersonalAddress({
   );
 }
 
+/** The server's tag rule: lowercase, so `/jellyfin/<tag>` reads well. It also refuses a few reserved names. */
+const TAG_SHAPE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const MAX_TAGS = 10;
+
+/** A tag as typed: trimmed, lowercased, spaces to dashes. */
+function tagOf(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '-')
+    .replace(/[^a-z0-9-]/g, '')
+    .replace(/^-+/, '')
+    .slice(0, 32);
+}
+
+function tagsFrom(text: string): string[] {
+  const tags = text
+    .split(',')
+    .map(tagOf)
+    .filter((tag) => TAG_SHAPE.test(tag));
+  return [...new Set(tags)].slice(0, MAX_TAGS);
+}
+
+function TagsField({
+  value,
+  known,
+  onChange,
+}: {
+  value: readonly string[];
+  /** Tags other profiles already have, offered with one click. */
+  known: readonly string[];
+  onChange: (tags: string[] | undefined) => void;
+}) {
+  const [text, setText] = useState(value.join(', '));
+  const set = (tags: string[]) => onChange(tags.length ? tags : undefined);
+  const offered = known.filter((tag) => !value.includes(tag));
+  return (
+    <div className="space-y-2">
+      <TextInput
+        label="Tags"
+        help="Groups, separated by commas, like home, friends. Each tag gets its own sign-in address listing just its profiles, and a profile with tags sees only the profiles sharing one. Leave empty to see everyone."
+        placeholder="home, friends"
+        value={text}
+        onValueChange={(next) => {
+          setText(next);
+          set(tagsFrom(next));
+        }}
+        onBlur={() => setText(value.join(', '))}
+      />
+      {offered.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {offered.map((tag) => (
+            <Button
+              key={tag}
+              size="sm"
+              intent="gray-subtle"
+              rounded
+              leftIcon={<FiPlus />}
+              onClick={() => {
+                const next = [...value, tag].slice(0, MAX_TAGS);
+                setText(next.join(', '));
+                set(next);
+              }}
+            >
+              {tag}
+            </Button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Each tag's sign-in address and who it lists. */
+function TagAddresses({
+  baseUrl,
+  groups,
+}: {
+  baseUrl: string;
+  groups: { tag: string; names: string[] }[];
+}) {
+  if (!groups.length) return null;
+  const copy = (url: string) =>
+    copyToClipboard(url, {
+      onSuccess: () => toast.success('Address copied to clipboard'),
+      onError: () => toast.error('Failed to copy address'),
+    });
+  return (
+    <div className="space-y-2">
+      <p className="text-sm font-medium text-white">Tag addresses</p>
+      <p className="text-xs text-[--muted]">
+        Use one as the server address in a Jellyfin app: its picker lists only
+        that tag&apos;s profiles. Signing in still needs the password, a PIN, or
+        Quick Connect. Works once you save.
+      </p>
+      <ul className="divide-y divide-gray-800 rounded-md border border-gray-800">
+        {groups.map(({ tag, names }) => {
+          const url = `${baseUrl}/jellyfin/${tag}`;
+          return (
+            <li key={tag} className="flex items-center gap-3 px-3 py-2">
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm text-white">{url}</p>
+                <p className="truncate text-xs text-[--muted]">
+                  {names.join(', ')}
+                </p>
+              </div>
+              <Button
+                size="sm"
+                intent="white"
+                rounded
+                onClick={() => void copy(url)}
+              >
+                Copy
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
 /** Tracker addons repeat this rule to match a name to its id, so it must not change. */
 function slugOf(name: string): string {
   return (
@@ -453,6 +575,17 @@ export function ProfileList({
   const pinSignIn = status?.settings?.jellyfin?.pinSignIn ?? false;
   const baseUrl = status?.settings?.baseUrl || window.location.origin;
   const [owner, ...others] = profilesOf(userData);
+  const tagGroups = (() => {
+    const groups = new Map<string, string[]>();
+    for (const profile of [owner, ...others])
+      for (const tag of profile.tags ?? [])
+        groups.set(tag, [
+          ...(groups.get(tag) ?? []),
+          profileLabel(userData, profile),
+        ]);
+    return [...groups].map(([tag, names]) => ({ tag, names }));
+  })();
+  const knownTags = tagGroups.map((g) => g.tag);
   const variants: VariantOptionList = (userData.variants ?? [])
     .filter((v) => v.enabled !== false)
     .map((v) => ({
@@ -613,6 +746,7 @@ export function ProfileList({
       variants: value.variants?.length ? value.variants : undefined,
       trackers,
       hidden: value.hidden || undefined,
+      tags: value.tags?.length ? value.tags : undefined,
       lock: value.lock || undefined,
       ...(editingOwner
         ? {}
@@ -664,6 +798,7 @@ export function ProfileList({
             ? trackersLabel(live(profile.trackers))
             : 'all trackers',
           profile.hidden ? 'hidden from the picker' : null,
+          profile.tags?.length ? `tags: ${profile.tags.join(', ')}` : null,
           profile.lock ? 'PIN' : null,
         ]
       : [
@@ -679,6 +814,7 @@ export function ProfileList({
             ? `tracker id ${profile.id}`
             : null,
           profile.hidden ? 'kept separate' : null,
+          profile.tags?.length ? `tags: ${profile.tags.join(', ')}` : null,
           profile.lock ? 'PIN' : null,
         ]
     )
@@ -749,6 +885,8 @@ export function ProfileList({
           </span>
         )}
       </div>
+
+      <TagAddresses baseUrl={baseUrl} groups={tagGroups} />
 
       {draft && value && (
         <Modal
@@ -825,6 +963,12 @@ export function ProfileList({
               placeholder="https://"
               value={value.avatar ?? ''}
               onValueChange={(avatar) => set({ avatar: avatar || undefined })}
+            />
+
+            <TagsField
+              value={value.tags ?? []}
+              known={knownTags}
+              onChange={(tags) => set({ tags })}
             />
 
             {editingOwner ? (
