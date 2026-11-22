@@ -9,6 +9,7 @@ import {
   SUBTITLE_TYPES,
   type WatchScope,
   withDefaultAudioLanguages,
+  withoutDefaultAudioLanguages,
 } from '@aiostreams/core';
 import { watchScopeOf, type JellyfinRequestContext } from './context.js';
 
@@ -169,7 +170,13 @@ export async function saveUserConfiguration(
     ...everyone,
   };
   const sent = userPreferences(body);
-  const next = withLanguageLists({ ...inherited, ...own, ...sent }, sent);
+  // What the app read back from the server's default audio stays unset, so
+  // it keeps following that default.
+  const next = withoutDefaultAudioLanguages(
+    withLanguageLists({ ...inherited, ...own, ...sent }, sent),
+    appConfig.jellyfin.defaultAudioLanguages,
+    appConfig.jellyfin.playDefaultAudioTrack
+  );
   await JellyfinRepository.setUserConfiguration(
     scope,
     Object.fromEntries(
