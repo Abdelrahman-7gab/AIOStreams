@@ -146,7 +146,8 @@ export async function storedPreferences(
   const { everyone, own } = await layers(scope);
   return withDefaultAudioLanguages(
     { ...everyone, ...own },
-    appConfig.jellyfin.defaultAudioLanguages
+    appConfig.jellyfin.defaultAudioLanguages,
+    appConfig.jellyfin.playDefaultAudioTrack
   );
 }
 
