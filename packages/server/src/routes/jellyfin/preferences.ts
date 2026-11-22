@@ -105,31 +105,6 @@ function userPreferences(body: unknown): Record<string, unknown> {
   );
 }
 
-const LANGUAGE_LISTS = [
-  ['AudioLanguagePreference', 'AudioLanguages'],
-  ['SubtitleLanguagePreference', 'SubtitleLanguages'],
-] as const;
-
-/**
- * Keeps each single language the first of its list. A client that only knows
- * the single one may send back the list it read, so a single language that
- * isn't that list's first is its choice, and goes to the front.
- */
-function withLanguageLists(
-  config: Record<string, unknown>,
-  sent: Record<string, unknown>
-): Record<string, unknown> {
-  for (const [single, list] of LANGUAGE_LISTS) {
-    if (!(single in sent) && !(list in sent)) continue;
-    const languages = (config[list] as string[] | undefined) ?? [];
-    const one = config[single] as string;
-    if (single in sent && one !== (languages[0] ?? ''))
-      config[list] = one ? [one, ...languages.filter((l) => l !== one)] : [];
-    config[single] = (config[list] as string[] | undefined)?.[0] ?? '';
-  }
-  return config;
-}
-
 async function layers(scope: WatchScope) {
   const [everyone, own] = await Promise.all([
     scope.profile === EVERYONE
@@ -169,13 +144,14 @@ export async function saveUserConfiguration(
     ...userConfiguration(),
     ...everyone,
   };
-  const sent = userPreferences(body);
-  // What the app read back from the server's default audio stays unset, so
-  // it keeps following that default.
+  // Merges what the app sent over what the profile has, keeps each single
+  // language first in its list, and leaves out what the app only read back
+  // from the server's default audio, so it keeps following that default.
   const next = withoutDefaultAudioLanguages(
-    withLanguageLists({ ...inherited, ...own, ...sent }, sent),
+    userPreferences(body),
     appConfig.jellyfin.defaultAudioLanguages,
-    appConfig.jellyfin.playDefaultAudioTrack
+    appConfig.jellyfin.playDefaultAudioTrack,
+    { ...everyone, ...own }
   );
   await JellyfinRepository.setUserConfiguration(
     scope,
