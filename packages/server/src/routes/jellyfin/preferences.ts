@@ -1,5 +1,6 @@
 import {
   AUDIO_TYPES,
+  config as appConfig,
   isOwner,
   JellyfinRepository,
   profileUserId,
@@ -7,6 +8,7 @@ import {
   SUBTITLE_MODES,
   SUBTITLE_TYPES,
   type WatchScope,
+  withDefaultAudioLanguages,
 } from '@aiostreams/core';
 import { watchScopeOf, type JellyfinRequestContext } from './context.js';
 
@@ -142,7 +144,10 @@ export async function storedPreferences(
   scope: WatchScope
 ): Promise<Record<string, unknown>> {
   const { everyone, own } = await layers(scope);
-  return { ...everyone, ...own };
+  return withDefaultAudioLanguages(
+    { ...everyone, ...own },
+    appConfig.jellyfin.defaultAudioLanguages
+  );
 }
 
 export async function storedUserConfiguration(scope: WatchScope) {
