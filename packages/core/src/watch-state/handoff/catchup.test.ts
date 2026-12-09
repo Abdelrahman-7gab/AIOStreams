@@ -31,7 +31,7 @@ const T = Date.UTC(2026, 10, 22, 20, 0, 0);
 function row(over: Partial<WatchStateRow>): WatchStateRow {
   return {
     uuid: 'u',
-    persona: '',
+    profile: '',
     itemKey: 'm|tt0816692',
     kind: 'movie',
     mediaType: 'movie',
@@ -535,7 +535,7 @@ describe('catchUpSink', () => {
   });
   afterEach(() => mock.restoreAll());
 
-  const scope = { uuid: 'u', persona: '' };
+  const scope = { uuid: 'u', profile: '' };
   const tracker = (over: Partial<ResolvedPlaybackSink> = {}) =>
     ({
       instanceId: 'trk',
@@ -551,7 +551,7 @@ describe('catchUpSink', () => {
     ({
       id: 'sink-1',
       uuid: 'u',
-      persona: '',
+      profile: '',
       addonInstanceId: 'trk',
       addonName: 'Tracker',
       baseUrl: 'https://trk.example/sealed-1',
@@ -712,7 +712,7 @@ describe('live dispatch keys', () => {
   });
   afterEach(() => mock.restoreAll());
 
-  const scope = { uuid: 'u', persona: 'live' };
+  const scope = { uuid: 'u', profile: 'live' };
   const sink = (bulk: boolean) =>
     ({
       instanceId: `live-${bulk}`,

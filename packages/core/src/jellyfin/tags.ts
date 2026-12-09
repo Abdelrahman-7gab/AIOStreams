@@ -83,9 +83,6 @@ export function tagsAllow(
 }
 
 /** Whether a picker address shows and signs in `profile`: a tag's address only that tag's profiles. */
-export function onTagPicker(
-  tag: string | undefined,
-  profile: Tagged
-): boolean {
+export function onTagPicker(tag: string | undefined, profile: Tagged): boolean {
   return !tag || !!profile.tags?.includes(tag);
 }

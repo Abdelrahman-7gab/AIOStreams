@@ -69,22 +69,22 @@ export async function catchUpSink(
   sink: ResolvedPlaybackSink,
   row: SinkRow
 ): Promise<CatchUpResult | null> {
-  const key = `${scope.uuid}|${scope.persona}|${sink.instanceId}`;
+  const key = `${scope.uuid}|${scope.profile}|${sink.instanceId}`;
   if (running.has(key)) return null;
   running.add(key);
   try {
     const rows: WatchStateRow[] = [];
-    let after: { persona: string; itemKey: string } | undefined;
+    let after: { profile: string; itemKey: string } | undefined;
     for (;;) {
       const page = await WatchStateRepository.listPage(
         scope.uuid,
-        [scope.persona],
+        [scope.profile],
         { limit: PAGE, after }
       );
       rows.push(...page);
       if (page.length < PAGE) break;
       const last = page[page.length - 1];
-      after = { persona: last.persona, itemKey: last.itemKey };
+      after = { profile: last.profile, itemKey: last.itemKey };
     }
     const plan = planCatchUp(rows);
     const sinks = [sink];
@@ -129,7 +129,7 @@ export async function catchUpSink(
     );
     const summary = {
       addon: sink.name,
-      persona: scope.persona || undefined,
+      profile: scope.profile || undefined,
       resumes: plan.resumes.length,
       films: plan.watched.length,
       shows: plan.shows.length,
