@@ -32,7 +32,7 @@ export async function finalUrl(
     const res = await makeRequest(target, {
       timeout: timeoutMs,
       method: 'GET',
-      rawOptions: { redirect: 'manual' },
+      redirect: 'manual',
       ignoreRecursion: true,
       headers: ranged ? { Range: 'bytes=0-0' } : {},
     });

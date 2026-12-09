@@ -7,21 +7,21 @@ import {
   type WatchStateRow,
 } from '../../db/repositories/watch-state.js';
 import type { DbDriver } from '../../db/driver/types.js';
-import {
-  ANNOUNCE_CHUNK,
-  LocalWatchStateProvider,
-} from '../local-provider.js';
+import { ANNOUNCE_CHUNK, LocalWatchStateProvider } from '../local-provider.js';
 import { getWatchStateProvider } from '../index.js';
 import type { WatchScope } from '../types.js';
 import { announceImport, announcedRows } from './pull.js';
 
 const T = Date.UTC(2026, 10, 24, 7, 0, 0);
-const scope: WatchScope = { uuid: 'u', persona: '' } as WatchScope;
+const scope: WatchScope = { uuid: 'u', profile: '' } as WatchScope;
 
-function row(itemKey: string, over: Partial<WatchStateRow> = {}): WatchStateRow {
+function row(
+  itemKey: string,
+  over: Partial<WatchStateRow> = {}
+): WatchStateRow {
   return {
     uuid: 'u',
-    persona: '',
+    profile: '',
     itemKey,
     kind: 'movie',
     mediaType: 'movie',
@@ -58,7 +58,10 @@ afterEach(() => mock.restoreAll());
 
 describe('announcedRows', () => {
   it('sends a changed row as it is now stored', () => {
-    const stored = row('m|tt1', { positionMs: 1_200_000, durationMs: 6_000_000 });
+    const stored = row('m|tt1', {
+      positionMs: 1_200_000,
+      durationMs: 6_000_000,
+    });
     const out = announcedRows(new Map([['m|tt1', stored]]), ['m|tt1'], []);
     assert.deepEqual(out, [stored]);
   });
@@ -136,11 +139,15 @@ describe('LocalWatchStateProvider.announce', () => {
 describe('announceImport', () => {
   it('reads the changed rows after the write and pushes them with the deleted ones', async () => {
     const stored = row('m|tt1', { played: true });
-    const getMany = mock.method(WatchStateRepository, 'getMany', async () =>
-      new Map([['m|tt1', stored]])
+    const getMany = mock.method(
+      WatchStateRepository,
+      'getMany',
+      async () => new Map([['m|tt1', stored]])
     );
     const heard: WatchStateRow[][] = [];
-    const off = getWatchStateProvider().onChange((_s, rows) => heard.push(rows));
+    const off = getWatchStateProvider().onChange((_s, rows) =>
+      heard.push(rows)
+    );
     try {
       await announceImport(scope, new Set(['m|tt1']), [row('m|tt2')]);
     } finally {
@@ -152,17 +159,18 @@ describe('announceImport', () => {
       ['m|tt1'],
     ]);
     assert.equal(heard.length, 1);
-    assert.deepEqual(
-      heard[0].map((r) => [r.itemKey, r.played]).sort(),
-      [
-        ['m|tt1', true],
-        ['m|tt2', false],
-      ]
-    );
+    assert.deepEqual(heard[0].map((r) => [r.itemKey, r.played]).sort(), [
+      ['m|tt1', true],
+      ['m|tt2', false],
+    ]);
   });
 
   it('does nothing when the read changed nothing', async () => {
-    const getMany = mock.method(WatchStateRepository, 'getMany', async () => new Map());
+    const getMany = mock.method(
+      WatchStateRepository,
+      'getMany',
+      async () => new Map()
+    );
     let calls = 0;
     const off = getWatchStateProvider().onChange(() => calls++);
     try {
@@ -216,7 +224,11 @@ describe('stale sweeps report what they touched', () => {
   });
 
   it('deleteStaleImports works as before without a collector', async () => {
-    const getMany = mock.method(WatchStateRepository, 'getMany', async () => new Map());
+    const getMany = mock.method(
+      WatchStateRepository,
+      'getMany',
+      async () => new Map()
+    );
     const removed = await WatchStateRepository.deleteStaleImports(
       scope,
       's',
