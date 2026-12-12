@@ -313,3 +313,38 @@ export function convertSubtitle(
     contentType: 'text/plain; charset=utf-8',
   };
 }
+
+/** Windows code pages subtitle files commonly use, by language (ISO 639-1 and -2). */
+const LEGACY_CODEPAGE: Record<string, string> = {};
+for (const [cp, langs] of [
+  ['windows-1256', 'ar ara fa per fas ur urd'],
+  ['windows-1255', 'he heb'],
+  ['windows-1253', 'el ell gre'],
+  ['windows-1254', 'tr tur'],
+  ['windows-1251', 'ru rus uk ukr bg bul mk mac mkd be bel'],
+  ['windows-1250', 'pl pol cs cze ces sk slo slk hu hun ro rum ron sl slv hr hrv bs bos sr srp'],
+  ['windows-1257', 'et est lv lav lt lit'],
+  ['windows-1258', 'vi vie'],
+  ['windows-874', 'th tha'],
+] as const)
+  for (const l of langs.split(' ')) LEGACY_CODEPAGE[l] = cp;
+
+/**
+ * A subtitle file's bytes as text. UTF-8 (or UTF-16 with its mark) when it is;
+ * otherwise the Windows code page of the track's language, as many Arabic and
+ * other subtitles are saved. Read as UTF-8 regardless, every letter of those
+ * became U+FFFD before the player ever saw it.
+ */
+export function decodeSubtitleBytes(bytes: Uint8Array, lang = ''): string {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe)
+    return new TextDecoder('utf-16le').decode(bytes);
+  if (bytes[0] === 0xfe && bytes[1] === 0xff)
+    return new TextDecoder('utf-16be').decode(bytes);
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    const l = lang.trim().toLowerCase().split(/[-_]/)[0];
+    // ponytail: language decides the code page; an unlabelled track falls back to Western (1252).
+    return new TextDecoder(LEGACY_CODEPAGE[l] ?? 'windows-1252').decode(bytes);
+  }
+}
