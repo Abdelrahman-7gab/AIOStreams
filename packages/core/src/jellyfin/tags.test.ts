@@ -5,6 +5,7 @@ import {
   isValidTag,
   normaliseTag,
   onTagPicker,
+  sharesTag,
   tagsAllow,
 } from './tags.js';
 
@@ -83,5 +84,20 @@ describe('onTagPicker', () => {
   it('leaves other addresses as they were', () => {
     assert.equal(onTagPicker(undefined, {}), true);
     assert.equal(onTagPicker(undefined, { tags: ['home'] }), true);
+  });
+});
+
+describe('sharesTag', () => {
+  it('holds when two tagged profiles have a tag in common', () => {
+    assert.equal(sharesTag(['home'], ['friends', 'home']), true);
+  });
+
+  it('fails for different tags and for anyone untagged', () => {
+    assert.equal(sharesTag(['home'], ['friends']), false);
+    assert.equal(sharesTag([], ['home']), false);
+    assert.equal(sharesTag(undefined, ['home']), false);
+    assert.equal(sharesTag(['home'], []), false);
+    assert.equal(sharesTag(['home'], undefined), false);
+    assert.equal(sharesTag(undefined, undefined), false);
   });
 });
