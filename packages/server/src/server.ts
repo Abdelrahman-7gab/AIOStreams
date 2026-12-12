@@ -72,6 +72,7 @@ import {
   recoverStreamSessions,
   streamRegistry,
 } from '@aiostreams/core';
+import { loadBrokenSubtitles } from './routes/jellyfin/brokenSubtitles.js';
 
 const logger = createLogger('server');
 
@@ -83,6 +84,7 @@ const DRAIN_TIMEOUT_MS = 15_000;
 async function initialiseDatabase() {
   try {
     await initDb(appConfig.bootstrap.databaseUri);
+    await loadBrokenSubtitles();
     await initialiseConfig();
     installPrivateAddressGuard();
   } catch (error) {

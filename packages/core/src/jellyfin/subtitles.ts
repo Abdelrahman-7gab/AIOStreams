@@ -1,4 +1,5 @@
 import type { ParsedStream, Subtitle } from '../db/schemas.js';
+import { isBrokenSubtitle } from './broken-subtitles.js';
 import { readSubtitleEnrichment } from './enrichment.js';
 import { msToTicks } from './media.js';
 import type { DeviceProfile, SubtitleTrack } from './types.js';
@@ -30,7 +31,7 @@ export function mergeSubtitleTracks(
   const out: SubtitleTrack[] = [];
   const seen = new Set<string>();
   const push = (t: SubtitleTrack) => {
-    if (!t.url || seen.has(t.url)) return;
+    if (!t.url || seen.has(t.url) || isBrokenSubtitle(t.url)) return;
     seen.add(t.url);
     out.push(t);
   };
@@ -322,7 +323,10 @@ for (const [cp, langs] of [
   ['windows-1253', 'el ell gre'],
   ['windows-1254', 'tr tur'],
   ['windows-1251', 'ru rus uk ukr bg bul mk mac mkd be bel'],
-  ['windows-1250', 'pl pol cs cze ces sk slo slk hu hun ro rum ron sl slv hr hrv bs bos sr srp'],
+  [
+    'windows-1250',
+    'pl pol cs cze ces sk slo slk hu hun ro rum ron sl slv hr hrv bs bos sr srp',
+  ],
   ['windows-1257', 'et est lv lav lt lit'],
   ['windows-1258', 'vi vie'],
   ['windows-874', 'th tha'],
