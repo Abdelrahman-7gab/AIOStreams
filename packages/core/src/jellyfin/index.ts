@@ -7,6 +7,7 @@ export * from './media.js';
 export * from './track-defaults.js';
 export * from './tags.js';
 export * from './subtitles.js';
+export * from './broken-subtitles.js';
 export * from './memo.js';
 export * from './auth.js';
 export * from './label.js';

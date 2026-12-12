@@ -9,12 +9,14 @@ import {
   readBodyCapped,
   retimeToFile,
   subtitleExtensionOf,
+  subtitleFailureOf,
   subtitleSyncEnabled,
   type SubtitleFormat,
 } from '@aiostreams/core';
 import { jfOptional, param } from './context.js';
 import { ensureMemo, locate, pickSource } from './playback.js';
 import { withinBudget } from './retimeBudget.js';
+import { markSubtitleBroken } from './brokenSubtitles.js';
 
 const logger = createLogger('jellyfin');
 const router: Router = Router({ mergeParams: true });
@@ -53,7 +55,12 @@ async function fetchSubtitle(
       signal: controller.signal,
       redirect: 'follow',
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      // Gone for good: hidden from every list from now on.
+      if (res.status === 404 || res.status === 410)
+        void markSubtitleBroken(url, `HTTP ${res.status}`);
+      return null;
+    }
 
     return {
       raw: decodeSubtitleBytes(await readBodyCapped(res, MAX_BYTES), lang),
@@ -114,6 +121,14 @@ async function subtitleHandler(req: Request, res: Response) {
       res.status(502).end();
       return;
     }
+    // An addon's stand-in for a failed download (SubMaker's "download failed").
+    const failure = subtitleFailureOf(fetched.raw);
+    if (failure === 'permanent') {
+      await markSubtitleBroken(track.url, 'addon stand-in: broken or removed');
+      res.status(502).end();
+      return;
+    }
+    if (failure === 'temporary') fetched.cacheable = false;
     let retimed: string | null = null;
     let timedOut = false;
     if (sync) {
