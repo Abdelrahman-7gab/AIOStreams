@@ -14,6 +14,7 @@ import {
   profileById,
   profilesOf,
   readToken,
+  sharesTag,
   submitAppReport,
   UserRepository,
   WatchSessionRepository,
@@ -113,8 +114,14 @@ function secretFor(ctx: JellyfinRequestContext, user: WebUser): Secret | null {
   // A PIN is asked on every switch, to the signed-in user too, or handing over
   // a signed-in device would hand over the owner.
   if (user.profile.id === ctx.profile.id) return locked ? 'pin' : null;
-  // A profile's session may have begun with its PIN alone.
-  if (!provedPassword(ctx) && (isOwner(user.profile) || !locked)) {
+  // A profile's session may have begun with its PIN alone. Within a shared
+  // tag that is enough to switch to another unlocked profile; the owner still
+  // takes the password, since it holds the whole configuration.
+  if (
+    !provedPassword(ctx) &&
+    (isOwner(user.profile) ||
+      (!locked && !sharesTag(ctx.profile.tags, user.profile.tags)))
+  ) {
     return locked ? 'password-pin' : 'password';
   }
   return locked ? 'pin' : null;

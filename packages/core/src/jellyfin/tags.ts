@@ -82,6 +82,17 @@ export function tagsAllow(
   return !!profileTags?.some((tag) => callerTags.includes(tag));
 }
 
+/**
+ * Whether two profiles share a tag. Untagged profiles share nothing, so a
+ * user without tags never switches into a group without the password.
+ */
+export function sharesTag(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined
+): boolean {
+  return !!a?.length && !!b?.some((tag) => a.includes(tag));
+}
+
 /** Whether a picker address shows and signs in `profile`: a tag's address only that tag's profiles. */
 export function onTagPicker(tag: string | undefined, profile: Tagged): boolean {
   return !tag || !!profile.tags?.includes(tag);
