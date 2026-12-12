@@ -1,5 +1,4 @@
 import type { ParsedStream, Subtitle } from '../db/schemas.js';
-import { isBrokenSubtitle } from './broken-subtitles.js';
 import { readSubtitleEnrichment } from './enrichment.js';
 import { msToTicks } from './media.js';
 import type { DeviceProfile, SubtitleTrack } from './types.js';
@@ -31,7 +30,7 @@ export function mergeSubtitleTracks(
   const out: SubtitleTrack[] = [];
   const seen = new Set<string>();
   const push = (t: SubtitleTrack) => {
-    if (!t.url || seen.has(t.url) || isBrokenSubtitle(t.url)) return;
+    if (!t.url || seen.has(t.url)) return;
     seen.add(t.url);
     out.push(t);
   };
