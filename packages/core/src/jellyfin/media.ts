@@ -8,6 +8,7 @@ import { mediaInfoIdentity, storedMediaInfoFor } from '../media-info/lookup.js';
 import { nzbUrlKey } from '../media-info/identity.js';
 import { streamReleaseKey } from '../release-blocklist/stream-keys.js';
 import { probeBeforePlay } from '../media-info/play.js';
+import { isBrokenSubtitle } from './broken-subtitles.js';
 import type { ContributionIds } from '../media-info/contribute.js';
 import { languageToIso6392 } from '../utils/languages.js';
 import { subtitleLanguage } from './enrichment.js';
@@ -757,6 +758,8 @@ export function buildMediaStreams(
   const streams = embeddedStreams(record.parsedFile, record.bitrate);
   const externalStart = streams.length;
   record.subtitles.forEach((sub, i) => {
+    // Broken for good: left out (its position i still maps to the same URL).
+    if (isBrokenSubtitle(sub.url)) return;
     const index = externalStart + i;
     const format = opts.subtitleFormat(subtitleExtensionOf(sub.url));
     const url = opts.subtitleUrl(EXTERNAL_SUBTITLE_URL_BASE + i, format);
