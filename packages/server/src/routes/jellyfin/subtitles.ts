@@ -4,6 +4,7 @@ import {
   convertSubtitle,
   createLogger,
   createSyncLink,
+  decodeSubtitleBytes,
   externalSubtitleFor,
   readBodyCapped,
   retimeToFile,
@@ -42,7 +43,8 @@ function formatOf(raw: string): SubtitleFormat {
 }
 
 async function fetchSubtitle(
-  url: string
+  url: string,
+  lang: string
 ): Promise<{ raw: string; cacheable: boolean } | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
@@ -54,7 +56,7 @@ async function fetchSubtitle(
     if (!res.ok) return null;
 
     return {
-      raw: (await readBodyCapped(res, MAX_BYTES)).toString('utf8'),
+      raw: decodeSubtitleBytes(await readBodyCapped(res, MAX_BYTES), lang),
       cacheable: !/\bno-(?:store|cache)\b/i.test(
         res.headers.get('cache-control') ?? ''
       ),
@@ -107,7 +109,7 @@ async function subtitleHandler(req: Request, res: Response) {
   let converted = await bodyCache.get(key).catch(() => undefined);
   let cacheable = true;
   if (!converted) {
-    const fetched = await fetchSubtitle(track.url);
+    const fetched = await fetchSubtitle(track.url, track.lang);
     if (!fetched) {
       res.status(502).end();
       return;
