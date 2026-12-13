@@ -7,7 +7,7 @@ import {
 } from '../utils/index.js';
 import { tagLanguage } from '../utils/languages.js';
 import type { Span } from './align.js';
-import { planRetime, type PlanNote } from './plan.js';
+import { planRetime, type PlanNote, type RetimePlan } from './plan.js';
 import { finalUrl } from './reader.js';
 import { applyPlan, readTimes } from './retime.js';
 import { pickReference, readFileTimings } from './timings.js';
@@ -184,12 +184,15 @@ export function referenceFor(link: SyncLink): Promise<Span[] | null> {
       const url = await finalUrl(link.fileUrl, FILE_TIMEOUT_MS);
       const tracks = await readFileTimings(url, FILE_TIMEOUT_MS);
       reference = tracks ? pickReference(tracks) : null;
-      logger.debug(
+      // Info: which files have no subtitle of their own to time against.
+      logger.info(
         {
-          tracks: tracks?.map(
-            (t) =>
-              `${t.number}:${t.language ?? '?'}:${t.kind}:${t.lines.length}`
-          ),
+          fileKey: link.fileKey.slice(0, 12),
+          tracks:
+            tracks?.map(
+              (t) =>
+                `${t.number}:${t.language ?? '?'}:${t.kind}:${t.lines.length}`
+            ) ?? 'unreadable container',
           referenceLines: reference?.length ?? 0,
           ms: Date.now() - started,
         },
@@ -307,16 +310,28 @@ export function isNotice(text: string): boolean {
   return !!timed && timed.spans.length < MIN_LINES;
 }
 
+/** How a subtitle came out against its file, with what the logs need. */
+export interface SubtitleJudgement {
+  body: string | null;
+  outcome: SyncOutcome;
+  lines?: number;
+  /** Whether the file had a subtitle of its own to time against. */
+  reference?: boolean;
+  plan?: Pick<RetimePlan, 'ratio' | 'fit' | 'chance'> & { delaysMs: number[] };
+}
+
 /** `text` against the file `link` names: the retimed text, if any, and how it came out. */
-async function judgeToFile(
+export async function judgeToFile(
   text: string,
   link: SyncLink
-): Promise<{ body: string | null; outcome: SyncOutcome }> {
+): Promise<SubtitleJudgement> {
   const timed = readTimes(text);
   if (!timed) return { body: null, outcome: 'unchecked' };
-  if (timed.spans.length < MIN_LINES) return { body: null, outcome: 'notice' };
+  const lines = timed.spans.length;
+  if (lines < MIN_LINES) return { body: null, outcome: 'notice', lines };
   const reference = await referenceFor(link);
-  if (!reference) return { body: null, outcome: 'unchecked' };
+  if (!reference)
+    return { body: null, outcome: 'unchecked', lines, reference: false };
   const why: PlanNote[] = [];
   const plan = planRetime(reference, timed.spans, why);
   if (!plan) {
@@ -324,7 +339,7 @@ async function judgeToFile(
       { subtitle: link.subtitleUrl, lines: timed.spans.length, why },
       'the subtitle doesn’t match this file'
     );
-    return { body: null, outcome: 'unmatched' };
+    return { body: null, outcome: 'unmatched', lines, reference: true };
   }
   // Already in time: moving lines by less than a frame or two changes nothing anyone sees.
   if (
@@ -335,7 +350,13 @@ async function judgeToFile(
       { subtitle: link.subtitleUrl, fit: plan.fit, chance: plan.chance },
       'the subtitle is already in time with this file'
     );
-    return { body: null, outcome: 'in-time' };
+    return {
+      body: null,
+      outcome: 'in-time',
+      lines,
+      reference: true,
+      plan: planSummary(plan),
+    };
   }
   logger.debug(
     {
@@ -347,7 +368,13 @@ async function judgeToFile(
     },
     'retimed a subtitle to its file'
   );
-  return { body: applyPlan(timed, plan), outcome: 'retimed' };
+  return {
+    body: applyPlan(timed, plan),
+    outcome: 'retimed',
+    lines,
+    reference: true,
+    plan: planSummary(plan),
+  };
 }
 
 /**
@@ -475,4 +502,28 @@ export async function checkSubtitles(
     else if (outcome) found.set(token, outcome);
   }
   return found;
+}
+
+const planSummary = (plan: RetimePlan) => ({
+  ratio: plan.ratio,
+  delaysMs: plan.parts.map((p) => Math.round(p.delayMs)),
+  fit: Math.round(plan.fit * 1000) / 1000,
+  chance: Math.round(plan.chance * 1000) / 1000,
+});
+
+/**
+ * A subtitle link as logs may show it: SubMaker's file id (for a "Make" entry,
+ * the subtitle it translates), else the host and a short hash. Never the URL,
+ * which can carry an addon's config.
+ */
+export function subtitleLogId(url: string): string {
+  const named = /\/(translate|subtitle)\/([^/?]+)/.exec(url);
+  if (named) return `${named[1]}:${decodeURIComponent(named[2]).slice(0, 60)}`;
+  let host = 'unknown';
+  try {
+    host = new URL(url).host;
+  } catch {
+    /* not a URL */
+  }
+  return `${host}#${hash(url).slice(0, 8)}`;
 }

@@ -1,0 +1,25 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { subtitleLogId } from './service.js';
+
+const CONFIG = 'eyJzZWNyZXQiOiJrZXkifQ';
+
+describe('subtitleLogId', () => {
+  it("names SubMaker's file, never its config", () => {
+    const id = subtitleLogId(
+      `https://submaker.example/addon/${CONFIG}/subtitle/subdl_123/eng.srt`
+    );
+    assert.equal(id, 'subtitle:subdl_123');
+  });
+  it('names the subtitle a Make entry translates', () => {
+    const id = subtitleLogId(
+      `https://submaker.example/addon/${CONFIG}/translate/v3_456/ara.srt?x=1`
+    );
+    assert.equal(id, 'translate:v3_456');
+  });
+  it('gives another link only its host and a short hash', () => {
+    const id = subtitleLogId(`https://subs.example/${CONFIG}/file.srt`);
+    assert.match(id, /^subs\.example#[A-Za-z0-9_-]{8}$/);
+    assert.ok(!id.includes(CONFIG));
+  });
+});
