@@ -62,6 +62,13 @@ RUN rm -rf packages/web/node_modules
 
 RUN pnpm install --prod --frozen-lockfile
 
+# onnxruntime (subtitle sync by speech) ships every platform's library: keep this one's.
+RUN arch="$(node -p process.arch)" \
+  && for d in node_modules/.pnpm/onnxruntime-node@*/node_modules/onnxruntime-node/bin/napi-v*; do \
+    find "$d" -mindepth 1 -maxdepth 1 ! -name linux -exec rm -rf {} + ; \
+    find "$d/linux" -mindepth 1 -maxdepth 1 ! -name "$arch" -exec rm -rf {} + ; \
+  done
+
 
 FROM builder AS runtime
 WORKDIR /runtime
@@ -161,15 +168,17 @@ RUN curl -fsSL -o ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VER
   && tar -xJf ffmpeg.tar.xz --strip-components=1 \
   && ./configure \
     --disable-everything --disable-autodetect --disable-doc --disable-debug \
-    --disable-programs --enable-ffprobe \
-    --disable-avdevice --disable-avfilter --disable-swscale --disable-swresample \
+    --disable-programs --enable-ffprobe --enable-ffmpeg \
+    --disable-avdevice --disable-swscale \
     --disable-x86asm --enable-zlib \
-    --enable-protocol=file,http,tcp \
+    --enable-protocol=file,http,tcp,pipe \
+    --enable-filter=aresample,aformat,anull,abuffer,abuffersink \
+    --enable-encoder=pcm_s16le --enable-muxer=pcm_s16le \
     --enable-demuxer=asf,avi,flv,matroska,mov,mpegps,mpegts,ogg \
     --enable-parser=aac,aac_latm,ac3,av1,dca,dvbsub,dvdsub,flac,h264,hevc,mlp,mpeg4video,mpegaudio,mpegvideo,opus,vc1,vorbis,vp8,vp9 \
     --enable-decoder=aac,aac_latm,ac3,alac,dca,eac3,flac,mlp,mp2,mp3,opus,truehd,vorbis,pcm_bluray,pcm_dvd,pcm_s16le,pcm_s24le,h264,hevc,mpeg2video,mpeg4,vc1,vp8,vp9,ass,ssa,subrip,srt,webvtt,movtext,pgssub,dvdsub,dvbsub \
-  && make -j"$(nproc)" ffprobe \
-  && strip ffprobe
+  && make -j"$(nproc)" ffprobe ffmpeg \
+  && strip ffprobe ffmpeg
 
 FROM gcr.io/distroless/nodejs24-debian13 AS production
 
@@ -185,6 +194,7 @@ COPY --from=busybox:1.37.0-uclibc /bin/sh /bin/sh
 COPY --from=mimalloc /usr/local/lib/libmimalloc.so.2 /usr/local/lib/libmimalloc.so.2
 ENV LD_PRELOAD=/usr/local/lib/libmimalloc.so.2
 COPY --from=ffprobe /src/ffprobe /usr/local/bin/ffprobe
+COPY --from=ffprobe /src/ffmpeg /usr/local/bin/ffmpeg
 COPY --from=impersonate /impersonate /usr/local/bin/impersonate
 COPY --from=engine /out/bin/aiostreams-engine /usr/local/bin/aiostreams-engine
 ENV NODE_OPTIONS="--max-semi-space-size=8 --expose-gc"

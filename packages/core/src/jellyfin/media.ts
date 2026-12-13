@@ -678,6 +678,8 @@ function externalSubtitleTitle(
   sub: SubtitleTrack,
   language: string | undefined
 ): string {
+  // SubMaker's "Make Arabic" entries: named for what they give.
+  if (isMadeTranslation(sub)) return `${language ?? 'Unknown'} (AI Generated)`;
   const { title } = sub;
   const named =
     !!language && !!title?.toLowerCase().includes(language.toLowerCase());
@@ -773,7 +775,9 @@ export function buildMediaStreams(
       Codec: subtitleCodecFor(format),
       Language: language.code,
       DisplayTitle: externalSubtitleTitle(sub, language.name),
-      Title: sub.title,
+      Title: isMadeTranslation(sub)
+        ? externalSubtitleTitle(sub, language.name)
+        : sub.title,
       IsDefault: false,
       IsForced: sub.forced ?? false,
       IsHearingImpaired: sub.hearingImpaired ?? false,
