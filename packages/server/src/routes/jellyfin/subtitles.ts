@@ -89,10 +89,11 @@ const TRANSLATION_GIVE_UP_MS = 8 * 60_000;
 /** How long a finished translation is kept for its requests. */
 const TRANSLATION_KEEP_MS = 15 * 60_000;
 /**
- * How long a subtitle request waits for a machine translation. Under
- * the app's players' own limits: mpv's 60 s, ExoPlayer has none.
+ * How long a subtitle request waits for a machine translation. With the
+ * fetch (15 s) and retime (4 s) that may follow, under mpv's 60 s limit;
+ * ExoPlayer has none.
  */
-const TRANSLATION_WAIT_MS = 45_000;
+const TRANSLATION_WAIT_MS = 35_000;
 const translations = new Map<string, Promise<string | null>>();
 
 /**
@@ -105,8 +106,12 @@ export function startTranslation(url: string, lang: string): void {
     const until = Date.now() + TRANSLATION_GIVE_UP_MS;
     while (Date.now() < until) {
       const fetched = await fetchSubtitle(url, lang);
-      if (fetched && !translationInProgress(fetched.raw))
-        return subtitleFailureOf(fetched.raw) ? null : fetched.raw;
+      if (fetched && !translationInProgress(fetched.raw)) {
+        const failure = subtitleFailureOf(fetched.raw);
+        if (failure === 'permanent') return null;
+        // A slow or busy provider: asked again at the next poll.
+        if (!failure) return fetched.raw;
+      }
       await new Promise((r) => setTimeout(r, TRANSLATION_POLL_MS));
     }
     return null;
@@ -197,23 +202,20 @@ async function subtitleHandler(req: Request, res: Response) {
         retimed = done.body;
       }
     }
+    let aheadTranslation: string | undefined;
+    if (started) aheadTranslation = made ? 'finished' : 'not ready';
+    let syncVerdict = 'off';
+    if (sync && timedOut) syncVerdict = 'file timings still loading';
+    else if (sync) syncVerdict = judged?.outcome ?? 'failed';
     logger.info(
       {
         item: memo.videoId,
         file: source?.filename,
         track: subtitleLogId(track.url),
         lang: track.lang,
-        aheadTranslation: started
-          ? made
-            ? 'finished'
-            : 'not ready'
-          : undefined,
+        aheadTranslation,
         stillTranslating: failure === 'temporary' || undefined,
-        sync: sync
-          ? timedOut
-            ? 'file timings still loading'
-            : (judged?.outcome ?? 'failed')
-          : 'off',
+        sync: syncVerdict,
         reference: judged?.reference,
         lines: judged?.lines,
         plan: judged?.plan,

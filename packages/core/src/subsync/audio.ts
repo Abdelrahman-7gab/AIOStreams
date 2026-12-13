@@ -1,8 +1,8 @@
 import { execFile, spawn } from 'node:child_process';
-import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { appConfig, makeRequest } from '../utils/index.js';
-import { withLoopbackUrl, type FileReader } from '../media-info/loopback.js';
+import { appConfig } from '../utils/index.js';
+import { withLoopbackUrl } from '../media-info/loopback.js';
+import { httpReader } from '../media-info/readers.js';
 import { alignSubtitles, type Span } from './align.js';
 import type { RetimePlan } from './plan.js';
 
@@ -134,12 +134,9 @@ export function speechSpans(chances: number[], offsetMs: number): Span[] {
   const close = (endFrame: number) => {
     const startMs = start * FRAME_MS;
     const endMs = endFrame * FRAME_MS;
-    if (endMs - startMs >= MIN_SPEECH_MS) {
-      const last = spans.at(-1);
-      if (last && startMs + offsetMs - last.endMs < MIN_PAUSE_MS)
-        last.endMs = endMs + offsetMs;
-      else spans.push({ startMs: startMs + offsetMs, endMs: endMs + offsetMs });
-    }
+    // Spans only close after a pause of `MIN_PAUSE_MS`, so none need joining.
+    if (endMs - startMs >= MIN_SPEECH_MS)
+      spans.push({ startMs: startMs + offsetMs, endMs: endMs + offsetMs });
     start = -1;
   };
   chances.forEach((p, f) => {
@@ -236,46 +233,25 @@ export function normalised(samples: Float32Array): Float32Array {
   return samples;
 }
 
-/** The file at `url`, its final address, read by range for ffmpeg. */
-async function remoteFile(url: string, timeoutMs: number): Promise<FileReader> {
-  const res = await makeRequest(url, {
-    timeout: timeoutMs,
-    method: 'GET',
-    ignoreRecursion: true,
-    headers: { Range: 'bytes=0-0' },
-  });
-  res.body?.cancel().catch(() => {});
-  const size = Number(res.headers.get('content-range')?.split('/')[1]);
-  if (res.status !== 206 || !(size > 0))
-    throw new Error(`the file answered ${res.status} without its size`);
-  return {
-    size,
-    async open(start, end, signal) {
-      const part = await makeRequest(url, {
-        timeout: timeoutMs,
-        signal,
-        method: 'GET',
-        ignoreRecursion: true,
-        headers: { Range: `bytes=${start}-${end - 1}` },
-      });
-      if (part.status !== 206 || !part.body)
-        throw new Error(`the file answered ${part.status} to a range read`);
-      return Readable.fromWeb(part.body as never);
-    },
-  };
-}
-
 /**
- * When people speak in stretches spread across the file at `url` (its final
- * address); null when it can't be read or isn't long enough to sample.
+ * When people speak in stretches spread across the file at `url`; null when
+ * it can't be read or isn't long enough to sample. `timeoutMs` bounds it all.
  */
 export async function readSpeech(
   url: string,
   timeoutMs: number
 ): Promise<SpeechStretch[] | null> {
-  const file = await remoteFile(url, timeoutMs);
-  const ffprobe = appConfig.mediaInfo.ffprobePath;
-  return withLoopbackUrl(file, (local) => speechAt(local, ffprobe));
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), timeoutMs);
+  try {
+    // The probe's reader: it checks the answer is the file, not an error clip.
+    const file = await httpReader(url, abort.signal);
+    const ffprobe = appConfig.mediaInfo.ffprobePath;
+    return await withLoopbackUrl(file, (local) => speechAt(local, ffprobe));
+  } finally {
+    clearTimeout(timer);
+    abort.abort();
+  }
 }
 
 /** `readSpeech` for a file ffmpeg can seek in at `url`. */

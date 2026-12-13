@@ -1,5 +1,5 @@
 import type { ParsedStream, Subtitle } from '../db/schemas.js';
-import { readSubtitleEnrichment } from './enrichment.js';
+import { readSubtitleEnrichment, subtitleLanguage } from './enrichment.js';
 import { msToTicks } from './media.js';
 import type { DeviceProfile, SubtitleTrack } from './types.js';
 
@@ -346,7 +346,9 @@ export function decodeSubtitleBytes(bytes: Uint8Array, lang = ''): string {
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   } catch {
-    const l = lang.trim().toLowerCase().split(/[-_]/)[0];
+    // Addons label tracks "ar", "Arabic" or SubMaker's "Make Arabic": resolved to a code first.
+    const code = subtitleLanguage(lang).code ?? lang;
+    const l = code.trim().toLowerCase().split(/[-_]/)[0];
     // ponytail: language decides the code page; an unlabelled track falls back to Western (1252).
     return new TextDecoder(LEGACY_CODEPAGE[l] ?? 'windows-1252').decode(bytes);
   }

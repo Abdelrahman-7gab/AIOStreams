@@ -8,7 +8,7 @@ import {
 import { tagLanguage } from '../utils/languages.js';
 import type { Span } from './align.js';
 import { planRetime, type PlanNote, type RetimePlan } from './plan.js';
-import { finalUrl } from './reader.js';
+import { finalUrl, selfRouted } from './reader.js';
 import {
   audioSyncMode,
   planFromSpeech,
@@ -249,23 +249,25 @@ export function referenceFor(link: SyncLink): Promise<Span[] | null> {
 }
 
 const SPEECH_TTL_S = 24 * 3600;
+const SPEECH_TIMEOUT_MS = 90_000;
 /** Files read for their speech at once; more wait for a later request. */
 const MAX_SPEECH_READS = 2;
 const readingSpeech = new Map<string, Promise<SpeechStretch[] | null>>();
 
 /** When people speak in the file `link` names, read once per file however many ask. */
-export function speechFor(link: SyncLink): Promise<SpeechStretch[] | null> {
+export async function speechFor(
+  link: SyncLink
+): Promise<SpeechStretch[] | null> {
+  const kept = await speeches().get(link.fileKey);
+  if (kept) return kept === 'none' ? null : kept;
   const running = readingSpeech.get(link.fileKey);
   if (running) return running;
-  if (readingSpeech.size >= MAX_SPEECH_READS) return Promise.resolve(null);
+  if (readingSpeech.size >= MAX_SPEECH_READS) return null;
   const load = (async () => {
-    const kept = await speeches().get(link.fileKey);
-    if (kept) return kept === 'none' ? null : kept;
     const started = Date.now();
     let speech: SpeechStretch[] | null = null;
     try {
-      const url = await finalUrl(link.fileUrl, FILE_TIMEOUT_MS);
-      speech = await readSpeech(url, FILE_TIMEOUT_MS);
+      speech = await readSpeech(selfRouted(link.fileUrl), SPEECH_TIMEOUT_MS);
       logger.info(
         {
           fileKey: link.fileKey.slice(0, 12),
@@ -315,10 +317,11 @@ async function measureSpeech(
 ): Promise<SpeechMatch | null> {
   const key = `${link.fileKey}|${link.subtitleUrl}`;
   if (measured.has(key)) return null;
+  const speech = await speechFor(link);
+  // Not had (busy or unreadable): measured again at its next request.
+  if (!speech || measured.has(key)) return null;
   if (measured.size > 2000) measured.clear();
   measured.add(key);
-  const speech = await speechFor(link);
-  if (!speech) return null;
   const match = planFromSpeech(speech, target);
   const heard = match.plan && {
     ratio: Math.round(match.plan.ratio * 1e5) / 1e5,
@@ -496,7 +499,11 @@ export async function judgeToFile(
     void measureSpeech(link, timed.spans, plan).catch(() => null);
   if (!plan) {
     logger.debug(
-      { subtitle: link.subtitleUrl, lines: timed.spans.length, why },
+      {
+        subtitle: subtitleLogId(link.subtitleUrl),
+        lines: timed.spans.length,
+        why,
+      },
       'the subtitle doesn’t match this file'
     );
     return {
@@ -523,7 +530,7 @@ function planned(
     plan.parts.every((p) => Math.abs(p.delayMs) < IN_SYNC_MS)
   ) {
     logger.debug(
-      { subtitle: link.subtitleUrl, reference, fit: plan.fit },
+      { subtitle: subtitleLogId(link.subtitleUrl), reference, fit: plan.fit },
       'the subtitle is already in time with this file'
     );
     return {
@@ -536,7 +543,7 @@ function planned(
   }
   logger.debug(
     {
-      subtitle: link.subtitleUrl,
+      subtitle: subtitleLogId(link.subtitleUrl),
       reference,
       ratio: plan.ratio,
       parts: plan.parts,
@@ -695,7 +702,15 @@ const planSummary = (plan: RetimePlan) => ({
  */
 export function subtitleLogId(url: string): string {
   const named = /\/(translate|subtitle)\/([^/?]+)/.exec(url);
-  if (named) return `${named[1]}:${decodeURIComponent(named[2]).slice(0, 60)}`;
+  if (named) {
+    let id = named[2];
+    try {
+      id = decodeURIComponent(id);
+    } catch {
+      /* a malformed escape: kept as it is */
+    }
+    return `${named[1]}:${id.slice(0, 60)}`;
+  }
   let host = 'unknown';
   try {
     host = new URL(url).host;

@@ -329,9 +329,16 @@ async function playbackInfo(req: Request, res: Response) {
     const made = record
       ? translationToMake(record, tracks.subtitleLanguages)
       : undefined;
-    if (made) startTranslation(made.url, made.lang);
+    // Only for a play, not a listing client browsing: both cost real work.
+    const playing = isPlaying(req, loc);
+    if (made && playing) startTranslation(made.url, made.lang);
     // Its own subtitle (else its speech) read now, ready when subtitles are asked for.
-    if (record && subtitleSyncEnabled() && (record.filename || record.size))
+    if (
+      playing &&
+      record &&
+      subtitleSyncEnabled() &&
+      (record.filename || record.size)
+    )
       void prepareFile({
         url: record.url,
         filename: record.filename,
