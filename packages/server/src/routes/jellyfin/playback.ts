@@ -18,6 +18,8 @@ import {
   resolveByClient,
   translationToMake,
   prepareFile,
+  rememberSubtitles,
+  subtitleLanguage,
   subtitleSyncEnabled,
   subtitleLogId,
   writeClientSession,
@@ -338,12 +340,21 @@ async function playbackInfo(req: Request, res: Response) {
       record &&
       subtitleSyncEnabled() &&
       (record.filename || record.size)
-    )
-      void prepareFile({
+    ) {
+      const file = {
         url: record.url,
         filename: record.filename,
         size: record.size,
-      }).catch(() => undefined);
+      };
+      void prepareFile(file).catch(() => undefined);
+      void rememberSubtitles(
+        file,
+        record.subtitles.map((s) => ({
+          url: s.url,
+          english: subtitleLanguage(s.lang).code === 'eng',
+        }))
+      ).catch(() => undefined);
+    }
     if (record)
       logger.info(
         {
