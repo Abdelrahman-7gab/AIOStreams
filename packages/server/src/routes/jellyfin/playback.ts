@@ -17,6 +17,7 @@ import {
   resolveByPlaySession,
   resolveByClient,
   translationToMake,
+  subtitleLogId,
   writeClientSession,
   writePlaybackMemo,
   type ContentDescriptor,
@@ -327,6 +328,27 @@ async function playbackInfo(req: Request, res: Response) {
       ? translationToMake(record, tracks.subtitleLanguages)
       : undefined;
     if (made) startTranslation(made.url, made.lang);
+    if (record)
+      logger.info(
+        {
+          item: memo.videoId,
+          file: record.filename,
+          container: record.container,
+          size: record.size,
+          durationMs: record.durationMs,
+          // Probed tracks when known, else what the release name says.
+          embeddedSubtitles:
+            record.parsedFile?.subtitleTracks?.map((t) => t.lang ?? '?') ??
+            record.parsedFile?.subtitles,
+          wanted: tracks.subtitleLanguages,
+          mode: tracks.subtitleMode,
+          tracks: record.subtitles
+            .slice(0, 60)
+            .map((t) => `${t.lang}=${subtitleLogId(t.url)}`),
+          aheadTranslation: made ? subtitleLogId(made.url) : null,
+        },
+        'subtitles for a play'
+      );
   }
   await applyProbedMediaInfo(loc.ctx, memo, target, {
     playing: isPlaying(req, loc),

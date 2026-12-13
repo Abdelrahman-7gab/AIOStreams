@@ -8,9 +8,10 @@ import {
   externalSubtitleFor,
   isMadeTranslation,
   readBodyCapped,
-  retimeToFile,
+  judgeToFile,
   subtitleExtensionOf,
   subtitleFailureOf,
+  subtitleLogId,
   subtitleSyncEnabled,
   translationInProgress,
   type SubtitleFormat,
@@ -119,6 +120,7 @@ export function startTranslation(url: string, lang: string): void {
 }
 
 async function subtitleHandler(req: Request, res: Response) {
+  const startedAt = Date.now();
   const msid = param(req, 'mediaSourceId').replace(/-/g, '').toLowerCase();
   const loc = await locate(req, param(req, 'itemId'), {
     hintMsid: msid,
@@ -178,20 +180,47 @@ async function subtitleHandler(req: Request, res: Response) {
     if (failure === 'temporary') fetched.cacheable = false;
     let retimed: string | null = null;
     let timedOut = false;
+    let judged: Awaited<ReturnType<typeof judgeToFile>> | undefined;
     if (sync) {
-      const work = retimeToFile(fetched.raw, sync.link)
-        .then((body) => ({ body }))
-        .catch((error) => {
-          logger.debug(
-            { err: error instanceof Error ? error.message : String(error) },
-            'could not retime a subtitle to its file'
-          );
-          return { body: null };
-        });
+      const work = judgeToFile(fetched.raw, sync.link).catch((error) => {
+        logger.debug(
+          { err: error instanceof Error ? error.message : String(error) },
+          'could not retime a subtitle to its file'
+        );
+        return undefined;
+      });
       const done = await withinBudget(work, RETIME_BUDGET_MS);
-      if (done) retimed = done.body;
-      else timedOut = true;
+      // null: still running past the budget; undefined: it failed.
+      if (done === null) timedOut = true;
+      else if (done) {
+        judged = done;
+        retimed = done.body;
+      }
     }
+    logger.info(
+      {
+        item: memo.videoId,
+        file: source?.filename,
+        track: subtitleLogId(track.url),
+        lang: track.lang,
+        aheadTranslation: started
+          ? made
+            ? 'finished'
+            : 'not ready'
+          : undefined,
+        stillTranslating: failure === 'temporary' || undefined,
+        sync: sync
+          ? timedOut
+            ? 'file timings still loading'
+            : (judged?.outcome ?? 'failed')
+          : 'off',
+        reference: judged?.reference,
+        lines: judged?.lines,
+        plan: judged?.plan,
+        ms: Date.now() - startedAt,
+      },
+      'served a subtitle'
+    );
     converted = convertSubtitle(
       retimed ?? fetched.raw,
       subtitleExtensionOf(track.url),
