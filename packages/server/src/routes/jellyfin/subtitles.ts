@@ -37,7 +37,12 @@ const MAX_CACHED_BYTES = 512 * 1024;
  * take minutes on a slow CDN, past a player's own timeout; past this the
  * original subtitle is served and the read carries on for the next request.
  */
-const RETIME_BUDGET_MS = 4000;
+const RETIME_BUDGET_MS = 10_000;
+/**
+ * The whole request stays under the TV app's 20 s subtitle limit: a
+ * translation's wait (12 s) leaves the retime what is left of 18 s.
+ */
+const REQUEST_LIMIT_MS = 18_000;
 
 function formatOf(raw: string): SubtitleFormat {
   const f = raw.toLowerCase();
@@ -195,7 +200,11 @@ async function subtitleHandler(req: Request, res: Response) {
         );
         return undefined;
       });
-      const done = await withinBudget(work, RETIME_BUDGET_MS);
+      const left = REQUEST_LIMIT_MS - (Date.now() - startedAt);
+      const done = await withinBudget(
+        work,
+        Math.max(1000, Math.min(RETIME_BUDGET_MS, left))
+      );
       // null: still running past the budget; undefined: it failed.
       if (done === null) timedOut = true;
       else if (done) {

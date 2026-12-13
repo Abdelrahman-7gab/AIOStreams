@@ -16,7 +16,9 @@ import type { RetimePlan } from './plan.js';
 
 /** Where in the file the stretches start, as shares of its length. */
 const AT = [0.1, 0.3, 0.5, 0.7, 0.9];
-const STRETCH_S = 30;
+// 20 s, not 30: the audio comes with its video, so a 1080p file's 30 s
+// samples took 13 s to download; a third fewer bytes.
+const STRETCH_S = 20;
 const RATE = 16_000;
 /** Silero's frame at 16 kHz, and the samples of the frame before it it is shown. */
 const FRAME = 512;
