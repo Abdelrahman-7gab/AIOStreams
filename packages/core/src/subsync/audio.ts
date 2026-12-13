@@ -74,6 +74,8 @@ export interface SpeechStretch {
 /** How a speech read went, for logs: transcribing's time, or why it didn't run. */
 export interface SpeechRead {
   stretches: SpeechStretch[];
+  /** The stretches' audio, kept when they weren't transcribed, to transcribe if needed. */
+  samples?: Float32Array[];
   wordsMs?: number;
   wordsError?: string;
 }
@@ -296,7 +298,8 @@ const SPEECH_READ_CAP = 600 * 1024 * 1024;
  */
 export async function readSpeech(
   url: string,
-  timeoutMs: number
+  timeoutMs: number,
+  words = wordSyncEnabled()
 ): Promise<SpeechRead | null> {
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), timeoutMs);
@@ -304,7 +307,9 @@ export async function readSpeech(
     // The probe's reader: it checks the answer is the file, not an error clip.
     const file = await httpReader(url, abort.signal, {}, SPEECH_READ_CAP);
     const ffprobe = appConfig.mediaInfo.ffprobePath;
-    return await withLoopbackUrl(file, (local) => speechAt(local, ffprobe));
+    return await withLoopbackUrl(file, (local) =>
+      speechAt(local, ffprobe, words)
+    );
   } finally {
     clearTimeout(timer);
     abort.abort();
@@ -314,7 +319,8 @@ export async function readSpeech(
 /** `readSpeech` for a file ffmpeg can seek in at `url`. */
 export async function speechAt(
   url: string,
-  ffprobe: string
+  ffprobe: string,
+  words = wordSyncEnabled()
 ): Promise<SpeechRead | null> {
   const seconds = await durationOf(url, ffprobe);
   if (!seconds || seconds < STRETCH_S * AT.length) return null;
@@ -322,7 +328,6 @@ export async function speechAt(
     Math.max(0, Math.min(seconds - STRETCH_S, seconds * share))
   );
   // Each stretch is transcribed as soon as it arrives, while the others download.
-  const words = wordSyncEnabled();
   const started = Date.now();
   const reads = starts.map(async (s) => {
     const samples = await stretchAudio(url, s);
@@ -338,7 +343,7 @@ export async function speechAt(
     endMs: s * 1000 + (audio[i].samples.length / RATE) * 1000,
     speech: stretchSpeech(chances[i], s * 1000),
   }));
-  if (!words) return { stretches };
+  if (!words) return { stretches, samples: audio.map((a) => a.samples) };
   try {
     const heard = await Promise.all(audio.map((a) => a.heard!));
     heard.forEach((w, i) => (stretches[i].words = w));

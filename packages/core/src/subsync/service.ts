@@ -18,7 +18,12 @@ import {
   type SpeechStretch,
 } from './audio.js';
 import { parseSubtitle, type SubtitleCue } from './cues.js';
-import { planFromWords, type WordMatch } from './words.js';
+import {
+  planFromWords,
+  transcribe,
+  wordSyncEnabled,
+  type WordMatch,
+} from './words.js';
 import { applyPlan, readTimes, type TimedBody } from './retime.js';
 import { pickReference, readFileTimings } from './timings.js';
 
@@ -192,7 +197,8 @@ const fileKeyOf = (file: OfferedFile) =>
 export async function prepareFile(file: OfferedFile): Promise<void> {
   const link = { subtitleUrl: '', fileUrl: file.url, fileKey: fileKeyOf(file) };
   const reference = await referenceFor(link);
-  if (!reference && audioSyncMode() !== 'off') await speechFor(link);
+  // Measuring reads every file at play; in use, only when a subtitle needs it.
+  if (!reference && audioSyncMode() === 'measure') await speechFor(link);
   // The file's own track is in time with its video, so speech should find no
   // shift: how far it lands from 0 is its error, with no subtitle picked.
   else if (reference && audioSyncMode() === 'measure')
@@ -277,6 +283,14 @@ const SPEECH_TIMEOUT_MS = 90_000;
 /** Files read for their speech at once; more wait for a later request. */
 const MAX_SPEECH_READS = 2;
 const readingSpeech = new Map<string, Promise<SpeechStretch[] | null>>();
+/**
+ * Audio of files read without transcribing (in use, words only when speech
+ * timing can't decide), kept a while for that: about 6 MB each.
+ */
+const heldAudio = new Map<string, { samples: Float32Array[]; until: number }>();
+const HOLD_MS = 15 * 60_000;
+const MAX_HELD = 4;
+const transcribing = new Map<string, Promise<SpeechStretch[] | null>>();
 
 /** When people speak in the file `link` names, read once per file however many ask. */
 export async function speechFor(
@@ -293,9 +307,11 @@ export async function speechFor(
     try {
       const read = await readSpeech(
         selfRouted(link.fileUrl),
-        SPEECH_TIMEOUT_MS
+        SPEECH_TIMEOUT_MS,
+        wordSyncEnabled() && audioSyncMode() === 'measure'
       );
       speech = read?.stretches ?? null;
+      if (speech && read?.samples) holdAudio(link.fileKey, read.samples);
       logger.info(
         {
           fileKey: link.fileKey.slice(0, 12),
@@ -331,6 +347,63 @@ export async function speechFor(
   })().finally(() => readingSpeech.delete(link.fileKey));
   readingSpeech.set(link.fileKey, load);
   return load;
+}
+
+function holdAudio(fileKey: string, samples: Float32Array[]) {
+  const now = Date.now();
+  for (const [key, held] of heldAudio)
+    if (held.until < now) heldAudio.delete(key);
+  if (heldAudio.size >= MAX_HELD)
+    heldAudio.delete(heldAudio.keys().next().value!);
+  heldAudio.set(fileKey, { samples, until: now + HOLD_MS });
+}
+
+/**
+ * `speech` with the words heard in it: transcribed from the held audio the
+ * first time a subtitle needs them, once per file. Null when they can't be.
+ */
+function wordsFor(
+  link: SyncLink,
+  speech: SpeechStretch[]
+): Promise<SpeechStretch[] | null> {
+  if (speech.some((s) => s.words)) return Promise.resolve(speech);
+  if (!wordSyncEnabled()) return Promise.resolve(null);
+  const running = transcribing.get(link.fileKey);
+  if (running) return running;
+  const held = heldAudio.get(link.fileKey);
+  if (!held) return Promise.resolve(null);
+  const work = (async () => {
+    const started = Date.now();
+    try {
+      const words = await transcribe(
+        held.samples,
+        speech.map((s) => s.startMs)
+      );
+      const heard = speech.map((s, i) => ({ ...s, words: words[i] }));
+      heldAudio.delete(link.fileKey);
+      await speeches().set(link.fileKey, heard, SPEECH_TTL_S);
+      logger.info(
+        {
+          fileKey: link.fileKey.slice(0, 12),
+          words: words.map((w) => w.length),
+          ms: Date.now() - started,
+        },
+        'transcribed the file’s speech'
+      );
+      return heard;
+    } catch (error) {
+      logger.warn(
+        {
+          fileKey: link.fileKey.slice(0, 12),
+          error: error instanceof Error ? error.message : String(error),
+        },
+        'could not transcribe the file’s speech'
+      );
+      return null;
+    }
+  })().finally(() => transcribing.delete(link.fileKey));
+  transcribing.set(link.fileKey, work);
+  return work;
 }
 
 /** Subtitles already measured against a file's speech, so each is logged once. */
@@ -565,30 +638,38 @@ export async function judgeToFile(
       reference: 'none' as const,
     };
     if (mode === 'off') return none;
-    const cues = await wordCues(text, link);
-    const measuring = measureSpeech(link, timed.spans, undefined, cues).catch(
-      () => null
+    if (mode === 'measure') {
+      void wordCues(text, link)
+        .then((cues) => measureSpeech(link, timed.spans, undefined, cues))
+        .catch(() => null);
+      return none;
+    }
+    // Speech timing first; words (transcribed now) only where it can't decide.
+    const speech = await speechFor(link);
+    if (!speech) return none;
+    let plan = planFromSpeech(speech, timed.spans).plan;
+    let by: 'speech' | 'words' | 'nothing' = plan ? 'speech' : 'nothing';
+    if (!plan) {
+      const heard = await wordsFor(link, speech);
+      if (heard) {
+        plan = planFromWords(
+          heard.map((s) => ({ startMs: s.startMs, words: s.words ?? [] })),
+          await wordCues(text, link),
+          fileEndOf(heard)
+        ).plan;
+        if (plan) by = 'words';
+      }
+    }
+    logger.info(
+      {
+        fileKey: link.fileKey.slice(0, 12),
+        track: subtitleLogId(link.subtitleUrl),
+        by,
+        ratio: plan && Math.round(plan.ratio * 1e5) / 1e5,
+        delayMs: plan && Math.round(plan.parts[0].delayMs),
+      },
+      'timed a subtitle by the file’s audio'
     );
-    if (mode === 'measure') return none;
-    const match = await measuring;
-    // Measured before, so this request didn't measure: plan from what's kept.
-    // Speech first; words where speech alone didn't settle it.
-    const plan = match
-      ? (match.speech.plan ?? match.words?.plan ?? null)
-      : await speechFor(link).then((speech) =>
-          speech
-            ? (planFromSpeech(speech, timed.spans).plan ??
-              planFromWords(
-                speech.map((s) => ({
-                  startMs: s.startMs,
-                  words: s.words ?? [],
-                })),
-                cues,
-                fileEndOf(speech)
-              ).plan)
-            : undefined
-        );
-    if (plan === undefined) return none;
     if (!plan)
       return { body: null, outcome: 'unmatched', lines, reference: 'speech' };
     return planned(timed, plan, link, 'speech');
