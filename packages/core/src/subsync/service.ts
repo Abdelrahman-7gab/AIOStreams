@@ -11,11 +11,14 @@ import { planRetime, type PlanNote, type RetimePlan } from './plan.js';
 import { finalUrl, selfRouted } from './reader.js';
 import {
   audioSyncMode,
+  fileEndOf,
   planFromSpeech,
   readSpeech,
   type SpeechMatch,
   type SpeechStretch,
 } from './audio.js';
+import { parseSubtitle, type SubtitleCue } from './cues.js';
+import { planFromWords, type WordMatch } from './words.js';
 import { applyPlan, readTimes, type TimedBody } from './retime.js';
 import { pickReference, readFileTimings } from './timings.js';
 
@@ -109,7 +112,11 @@ const speeches = () =>
       sizeOf: (s: SpeechStretch[] | 'none') =>
         s === 'none'
           ? 64
-          : s.reduce((sum, x) => sum + x.speech.length * 48 + 96, 64),
+          : s.reduce(
+              (sum, x) =>
+                sum + x.speech.length * 48 + (x.words?.length ?? 0) * 64 + 96,
+              64
+            ),
     }
   );
 
@@ -284,7 +291,11 @@ export async function speechFor(
     const started = Date.now();
     let speech: SpeechStretch[] | null = null;
     try {
-      speech = await readSpeech(selfRouted(link.fileUrl), SPEECH_TIMEOUT_MS);
+      const read = await readSpeech(
+        selfRouted(link.fileUrl),
+        SPEECH_TIMEOUT_MS
+      );
+      speech = read?.stretches ?? null;
       logger.info(
         {
           fileKey: link.fileKey.slice(0, 12),
@@ -294,6 +305,9 @@ export async function speechFor(
                 s.speech.reduce((sum, x) => sum + x.endMs - x.startMs, 0) / 1000
               )}s speech`
           ),
+          words: speech?.map((s) => s.words?.length ?? 0),
+          wordsMs: read?.wordsMs,
+          wordsError: read?.wordsError,
           ms: Date.now() - started,
         },
         'read the file’s speech'
@@ -330,8 +344,9 @@ const measured = new Set<string>();
 async function measureSpeech(
   link: SyncLink,
   target: Span[],
-  filePlan: RetimePlan | null | undefined
-): Promise<SpeechMatch | null> {
+  filePlan: RetimePlan | null | undefined,
+  cues?: SubtitleCue[]
+): Promise<{ speech: SpeechMatch; words: WordMatch | null } | null> {
   const key = `${link.fileKey}|${link.subtitleUrl}`;
   if (measured.has(key)) return null;
   const speech = await speechFor(link);
@@ -343,6 +358,19 @@ async function measureSpeech(
   const heard = match.plan && {
     ratio: Math.round(match.plan.ratio * 1e5) / 1e5,
     delayMs: match.plan.parts[0].delayMs,
+  };
+  const startedWords = Date.now();
+  const words =
+    cues?.length && speech.some((s) => s.words?.length)
+      ? planFromWords(
+          speech.map((s) => ({ startMs: s.startMs, words: s.words ?? [] })),
+          cues,
+          fileEndOf(speech)
+        )
+      : null;
+  const byWords = words?.plan && {
+    ratio: Math.round(words.plan.ratio * 1e5) / 1e5,
+    delayMs: words.plan.parts[0].delayMs,
   };
   const own =
     filePlan === undefined
@@ -367,10 +395,25 @@ async function measureSpeech(
         heard && filePlan && filePlan.parts.length === 1
           ? Math.round(heard.delayMs - filePlan.parts[0].delayMs)
           : undefined,
+      byWords: words
+        ? (byWords ?? 'no clear match')
+        : cues?.length
+          ? 'no words heard'
+          : 'no subtitle text',
+      wordStretches: words?.stretches,
+      wordsAgreeing: words && `${words.agreeing}/${speech.length}`,
+      // Words heard, and how many of them the subtitle has: low for another
+      // language or another episode.
+      wordsKnown: words && `${words.known}/${words.heard}`,
+      wordsDifferenceMs:
+        byWords && filePlan && filePlan.parts.length === 1
+          ? Math.round(byWords.delayMs - filePlan.parts[0].delayMs)
+          : undefined,
+      wordsMatchMs: words ? Date.now() - startedWords : undefined,
     },
     'measured a subtitle against the file’s speech'
   );
-  return match;
+  return { speech: match, words };
 }
 
 export interface SubtitleAnswer {
@@ -497,16 +540,28 @@ export async function judgeToFile(
       reference: 'none' as const,
     };
     if (mode === 'off') return none;
-    const measuring = measureSpeech(link, timed.spans, undefined).catch(
+    const cues = parseSubtitle(text);
+    const measuring = measureSpeech(link, timed.spans, undefined, cues).catch(
       () => null
     );
     if (mode === 'measure') return none;
     const match = await measuring;
     // Measured before, so this request didn't measure: plan from what's kept.
+    // Speech first; words where speech alone didn't settle it.
     const plan = match
-      ? match.plan
+      ? (match.speech.plan ?? match.words?.plan ?? null)
       : await speechFor(link).then((speech) =>
-          speech ? planFromSpeech(speech, timed.spans).plan : undefined
+          speech
+            ? (planFromSpeech(speech, timed.spans).plan ??
+              planFromWords(
+                speech.map((s) => ({
+                  startMs: s.startMs,
+                  words: s.words ?? [],
+                })),
+                cues,
+                fileEndOf(speech)
+              ).plan)
+            : undefined
         );
     if (plan === undefined) return none;
     if (!plan)
@@ -516,7 +571,9 @@ export async function judgeToFile(
   const why: PlanNote[] = [];
   const plan = planRetime(reference, timed.spans, why);
   if (mode !== 'off')
-    void measureSpeech(link, timed.spans, plan).catch(() => null);
+    void measureSpeech(link, timed.spans, plan, parseSubtitle(text)).catch(
+      () => null
+    );
   if (!plan) {
     logger.debug(
       {

@@ -32,7 +32,7 @@ const FILM = 24000 / 1001;
  * Film played at the PAL rate and back, from 23.976 or 24 fps, and 24 fps
  * against NTSC's 23.976, which drifts a second every quarter hour.
  */
-const RATIOS = [
+export const RATIOS = [
   1,
   25 / FILM,
   FILM / 25,

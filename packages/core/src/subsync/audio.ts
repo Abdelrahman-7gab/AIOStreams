@@ -5,6 +5,7 @@ import { withLoopbackUrl } from '../media-info/loopback.js';
 import { httpReader } from '../media-info/readers.js';
 import { alignSubtitles, type Span } from './align.js';
 import type { RetimePlan } from './plan.js';
+import { transcribe, wordSyncEnabled, type HeardWord } from './words.js';
 
 /*
  * When a file has no subtitle of its own, its speech stands in: a few short
@@ -66,6 +67,15 @@ export interface SpeechStretch {
   startMs: number;
   endMs: number;
   speech: Span[];
+  /** The words heard in it, when transcribing ran. */
+  words?: HeardWord[];
+}
+
+/** How a speech read went, for logs: transcribing's time, or why it didn't run. */
+export interface SpeechRead {
+  stretches: SpeechStretch[];
+  wordsMs?: number;
+  wordsError?: string;
 }
 
 const MODEL = fileURLToPath(
@@ -287,7 +297,7 @@ const SPEECH_READ_CAP = 600 * 1024 * 1024;
 export async function readSpeech(
   url: string,
   timeoutMs: number
-): Promise<SpeechStretch[] | null> {
+): Promise<SpeechRead | null> {
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), timeoutMs);
   try {
@@ -305,7 +315,7 @@ export async function readSpeech(
 export async function speechAt(
   url: string,
   ffprobe: string
-): Promise<SpeechStretch[] | null> {
+): Promise<SpeechRead | null> {
   const seconds = await durationOf(url, ffprobe);
   if (!seconds || seconds < STRETCH_S * AT.length) return null;
   const starts = AT.map((share) =>
@@ -313,11 +323,32 @@ export async function speechAt(
   );
   const audio = await Promise.all(starts.map((s) => stretchAudio(url, s)));
   const chances = await speechChances(audio);
-  return starts.map((s, i) => ({
+  const stretches: SpeechStretch[] = starts.map((s, i) => ({
     startMs: s * 1000,
     endMs: s * 1000 + (audio[i].length / RATE) * 1000,
     speech: stretchSpeech(chances[i], s * 1000),
   }));
+  if (!wordSyncEnabled()) return { stretches };
+  const started = Date.now();
+  try {
+    const words = await transcribe(
+      audio,
+      starts.map((s) => s * 1000)
+    );
+    words.forEach((w, i) => (stretches[i].words = w));
+    return { stretches, wordsMs: Date.now() - started };
+  } catch (error) {
+    return {
+      stretches,
+      wordsError: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/** The file's length, from where its last stretch starts (shares `AT`). */
+export function fileEndOf(stretches: SpeechStretch[]): number {
+  const last = stretches.at(-1);
+  return last ? last.startMs / AT[AT.length - 1] : Infinity;
 }
 
 /** How a subtitle lines up with the file's speech, for logs. */
@@ -376,9 +407,7 @@ function matchSpeech(
   const delayMs =
     whole.delayMs +
     Math.round(agreeing.reduce((a, b) => a + b, 0) / agreeing.length);
-  // The stretches sit at shares `AT` of the file: the last gives its length.
-  const last = stretches.at(-1);
-  const fileEndMs = last ? last.startMs / AT[AT.length - 1] : Infinity;
+  const fileEndMs = fileEndOf(stretches);
   const lastLine = Math.max(...target.map((l) => l.endMs));
   if (lastLine * whole.ratio + delayMs > fileEndMs + PAST_END_MS)
     return { plan: null, stretches: found, agreeing: agreeing.length };
