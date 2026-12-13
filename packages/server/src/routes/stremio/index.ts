@@ -7,6 +7,7 @@ import addonCatalog from './addonCatalog.js';
 import configure from './configure.js';
 import alias from './alias.js';
 import subsync from './subsync.js';
+import ownTrack from './own-track.js';
 
 export {
   manifest,
@@ -18,4 +19,5 @@ export {
   configure,
   alias,
   subsync,
+  ownTrack,
 };

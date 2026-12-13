@@ -966,3 +966,31 @@ export function translationToMake(
   }
   return undefined;
 }
+
+/**
+ * The first wanted language without a single subtitle, not even one to
+ * translate, when the file has a subtitle track of its own to translate.
+ */
+export function languageForOwnTrack(
+  record: MediaSourceRecord,
+  languages: string[]
+): string | undefined {
+  const streams = embeddedSubtitleStreams(record.parsedFile);
+  if (!streams.length) return undefined;
+  const embedded = new Set(
+    streams.map((s) =>
+      languageKey(typeof s.Language === 'string' ? s.Language : undefined)
+    )
+  );
+  for (const lang of languages) {
+    const wanted = languageKey(lang);
+    if (!wanted || embedded.has(wanted)) continue;
+    const has = record.subtitles.some(
+      (s) =>
+        !isBrokenSubtitle(s.url) &&
+        languageKey(subtitleLanguage(s.lang).code) === wanted
+    );
+    if (!has) return lang;
+  }
+  return undefined;
+}
