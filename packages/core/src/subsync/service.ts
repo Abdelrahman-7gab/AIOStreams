@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { subtitleFailureOf } from '../jellyfin/broken-subtitles.js';
 import {
   Cache,
   createLogger,
@@ -553,6 +554,8 @@ export interface SubtitleAnswer {
   body: Buffer;
   contentType: string;
   synced: boolean;
+  /** An addon's stand-in for a failed download, not a subtitle. */
+  failure?: 'permanent' | 'temporary';
 }
 
 async function fetchSubtitle(url: string) {
@@ -592,6 +595,13 @@ export async function syncedSubtitle(
   // Latin-1 maps every byte to one character, so text in any encoding comes
   // back byte for byte; only the ASCII timestamps are rewritten.
   const text = original.body.toString('latin1');
+  const failure = subtitleFailureOf(text) ?? undefined;
+  if (failure) {
+    await outcomes()
+      .set(token, 'notice', outcomeTtl('notice'))
+      .catch(() => undefined);
+    return { ...original, synced: false, failure };
+  }
   const { body, outcome } = await judgeToFile(text, link);
   if (outcome === 'notice') noteNotice(link.subtitleUrl, text);
   await outcomes()
