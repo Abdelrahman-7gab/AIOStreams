@@ -191,7 +191,7 @@ RUN apt-get update \
 WORKDIR /out
 RUN curl -fsSL -o /tmp/model.tar.bz2 "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/${PARAKEET}.tar.bz2" \
   && echo "${PARAKEET_SHA256}  /tmp/model.tar.bz2" | sha256sum -c - \
-  && tar -xjf /tmp/model.tar.bz2 --strip-components=1 -C /out "${PARAKEET}/model.int8.onnx" "${PARAKEET}/tokens.txt" \
+  && tar -xjf /tmp/model.tar.bz2 --strip-components=2 -C /out "./${PARAKEET}/model.int8.onnx" "./${PARAKEET}/tokens.txt" \
   && rm /tmp/model.tar.bz2
 
 FROM gcr.io/distroless/nodejs24-debian13 AS production
