@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Cache, createLogger } from '../utils/index.js';
 import { tagLanguage } from '../utils/languages.js';
-import { clusterHead, readBlock, type ClusterHead } from './blocks.js';
+import { readBlock } from './blocks.js';
 import { readAll, type ByteReader } from './byte-reader.js';
 import { BLOCK_GROUP, SIMPLE_BLOCK, head } from './ebml.js';
 import {
@@ -25,10 +25,8 @@ const logger = createLogger('subsync');
 
 const HEAD_BYTES = 256 * 1024;
 const READ_TIMEOUT_MS = 20_000;
-/** Index entries read together when this close in their cluster. */
-const MERGE_GAP = 64 * 1024;
 const BLOCK_READ = 4096;
-const READS_AT_ONCE = 16;
+const READS_AT_ONCE = 4;
 const UNTIMED_MS = 4000;
 const TRANSLATE_TIMEOUT_MS = 180_000;
 const KEEP_S = 30 * 24 * 3600;
@@ -221,57 +219,53 @@ async function readCluster(
   at: number,
   entries: CueEntry[]
 ): Promise<Line[]> {
-  const cluster: ClusterHead | null = clusterHead(
-    await readAll(mkv.reader, at, 64),
-    at
-  );
-  if (!cluster) return [];
-  const sorted = [...entries].sort((a, b) => a.relative! - b.relative!);
   const out: Line[] = [];
-  // Runs of nearby entries, one read each.
-  for (let i = 0; i < sorted.length;) {
-    let j = i + 1;
-    while (
-      j < sorted.length &&
-      sorted[j].relative! - sorted[j - 1].relative! <= MERGE_GAP
-    )
-      j++;
-    const from = cluster.data + sorted[i].relative!;
-    const bytes = await readAll(
-      mkv.reader,
-      from,
-      sorted[j - 1].relative! - sorted[i].relative! + BLOCK_READ
-    );
-    for (const cue of sorted.slice(i, j)) {
-      const offset = cluster.data + cue.relative! - from;
-      const found = head(bytes, offset);
+  for (const cue of entries) {
+    // The index places the block from the cluster's data, after its id (4
+    // bytes) and size (1-8): read from where it may start, find it after.
+    const bytes = await readRetrying(mkv, at + 5 + cue.relative!, BLOCK_READ);
+    for (let skip = 0; skip <= 7; skip++) {
+      const found = head(bytes, skip);
       if (
         !found ||
         (found.id !== SIMPLE_BLOCK && found.id !== BLOCK_GROUP) ||
         found.size < 0 ||
-        offset + found.length + found.size > bytes.length
+        skip + found.length + found.size > bytes.length
       )
         continue;
       const block = readBlock(
-        bytes.subarray(offset, offset + found.length + found.size),
+        bytes.subarray(skip, skip + found.length + found.size),
         found
       );
       if (!block || block.track !== track.number) continue;
-      const startMs =
-        cluster.timestamp !== undefined
-          ? (cluster.timestamp + block.relative) * mkv.scaleMs
-          : cue.timeMs;
       const durationMs =
         block.duration !== undefined
           ? block.duration * mkv.scaleMs
           : (cue.durationMs ?? UNTIMED_MS);
       const payload = await decoded(block.payload, track.encoding, 1);
       const text = lineText(track, blockText(track, payload));
-      if (text) out.push({ startMs, endMs: startMs + durationMs, text });
+      if (text)
+        out.push({ startMs: cue.timeMs, endMs: cue.timeMs + durationMs, text });
+      break;
     }
-    i = j;
   }
   return out;
+}
+
+/** A host that limits reads (TorBox answers 429) is asked again, slower. */
+async function readRetrying(
+  mkv: MkvFile,
+  at: number,
+  length: number
+): Promise<Uint8Array> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await readAll(mkv.reader, at, length);
+    } catch (error) {
+      if (attempt >= 4 || !/\b429\b/.test(String(error))) throw error;
+      await new Promise((r) => setTimeout(r, 500 * 2 ** attempt));
+    }
+  }
 }
 
 /** An ASS block is "ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text". */
