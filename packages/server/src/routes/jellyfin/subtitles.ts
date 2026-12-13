@@ -150,8 +150,6 @@ interface PlayingFile {
 
 /** How long a subtitle waits, from its request, for a link still loading: the TV app gives up near 20 s, and retiming takes a few. */
 const LOADING_WAIT_MS = 12_000;
-/** A device's report older than this says nothing about what it plays now. */
-const REPORT_WINDOW_MS = 6 * 3600_000;
 
 /**
  * The file this profile plays: what the last link it opened for this item
@@ -263,7 +261,8 @@ async function subtitleHandler(req: Request, res: Response) {
         loc.ctx.watch,
         deviceId,
         memo.videoId,
-        Date.now() - REPORT_WINDOW_MS
+        // However old: a link opened since still wins, and a version gone from the list is skipped.
+        0
       ).catch(() => null);
       if (!last) return undefined;
       const record =
