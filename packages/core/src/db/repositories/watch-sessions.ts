@@ -129,6 +129,36 @@ function toRow(r: DbRow): WatchSessionRow {
 }
 
 export class WatchSessionRepository {
+  /**
+   * The version one device last reported playing for a video, if it checked
+   * in since `sinceMs`: what a player that asks for subtitles under another
+   * version (or skips the server's link) is really playing.
+   */
+  static async lastSourceOnDevice(
+    scope: WatchScope,
+    deviceId: string,
+    videoId: string,
+    sinceMs: number
+  ): Promise<{ mediaSourceId: string; at: number } | null> {
+    const row = await getDb().maybeOne<{
+      media_source_id: string;
+      last_checkin_at: number | string;
+    }>(
+      sql`SELECT media_source_id, last_checkin_at FROM watch_sessions
+           WHERE uuid = ${scope.uuid} AND persona = ${scope.profile}
+             AND device_id = ${deviceId} AND video_id = ${videoId}
+             AND media_source_id IS NOT NULL
+             AND last_checkin_at >= ${sinceMs}
+           ORDER BY last_checkin_at DESC LIMIT 1`
+    );
+    return row
+      ? {
+          mediaSourceId: row.media_source_id,
+          at: Number(row.last_checkin_at),
+        }
+      : null;
+  }
+
   static async get(
     scope: WatchScope,
     sessionKey: string

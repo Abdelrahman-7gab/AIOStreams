@@ -21,6 +21,9 @@ import {
   parsePlaybackUrl,
   type PlayedFile,
   playTagFor,
+  readToken,
+  allSourcesOf,
+  WatchSessionRepository,
 } from '@aiostreams/core';
 import { jfOptional, param } from './context.js';
 import { ensureMemo, locate, pickSource } from './playback.js';
@@ -147,6 +150,8 @@ interface PlayingFile {
 
 /** How long a subtitle waits, from its request, for a link still loading: the TV app gives up near 20 s, and retiming takes a few. */
 const LOADING_WAIT_MS = 12_000;
+/** A device's report older than this says nothing about what it plays now. */
+const REPORT_WINDOW_MS = 6 * 3600_000;
 
 /**
  * The file this profile plays: what the last link it opened for this item
@@ -162,7 +167,8 @@ async function playingFile<T extends PlayingFile & { msid: string }>(
   locItemId: string,
   sources: T[],
   asked: T,
-  startedAt: number
+  startedAt: number,
+  reported: () => Promise<{ file: PlayingFile; at: number } | undefined>
 ): Promise<{ file: PlayingFile; by: string }> {
   const tag = playTagFor(userId, memoItemId);
   // The titles this item's own links name, for a link opened without its tag.
@@ -190,16 +196,27 @@ async function playingFile<T extends PlayingFile & { msid: string }>(
         : `${by}, after it loaded`,
     };
   };
+  // What this device last reported playing: a player that asks under another
+  // version and replays through its own proxy (the TV app) never reopens the
+  // server's link, but its reports name what it plays.
+  const report = sources.length > 1 ? await reported() : undefined;
   const until = Date.now() + (sources.length > 1 ? 3000 : 0);
   for (;;) {
     const mine = playedFor(tag);
-    if (mine) return found(mine, () => playedFor(tag), 'profile link');
-    const any = playedForTitles(titles);
-    if (any) return found(any, () => playedForTitles(titles), 'episode link');
-    // A link this server can't read (not its own): the version streamed.
-    const streamed = streamedOf(userId, locItemId, sources);
-    if (streamed) return { file: streamed, by: 'stream route' };
-    if (Date.now() >= until) return { file: asked, by: 'asked' };
+    // A link opened since the report wins: a version switched to.
+    if (mine && (!report || mine.at >= report.at))
+      return found(mine, () => playedFor(tag), 'profile link');
+    if (!report) {
+      const any = playedForTitles(titles);
+      if (any) return found(any, () => playedForTitles(titles), 'episode link');
+      // A link this server can't read (not its own): the version streamed.
+      const streamed = streamedOf(userId, locItemId, sources);
+      if (streamed) return { file: streamed, by: 'stream route' };
+    }
+    if (Date.now() >= until)
+      return report
+        ? { file: report.file, by: 'device report' }
+        : { file: asked, by: 'asked' };
     await new Promise((r) => setTimeout(r, 250));
   }
 }
@@ -237,7 +254,25 @@ async function subtitleHandler(req: Request, res: Response) {
     loc.itemId,
     memo.sources,
     source,
-    startedAt
+    startedAt,
+    async () => {
+      const deviceId = readToken(loc.ctx.token)?.d ?? loc.ctx.client.deviceId;
+      if (!deviceId || deviceId === 'unknown' || !memo.videoId)
+        return undefined;
+      const last = await WatchSessionRepository.lastSourceOnDevice(
+        loc.ctx.watch,
+        deviceId,
+        memo.videoId,
+        Date.now() - REPORT_WINDOW_MS
+      ).catch(() => null);
+      if (!last) return undefined;
+      const record =
+        memo.sources.find((s) => s.msid === last.mediaSourceId) ??
+        (await allSourcesOf(memo).catch(() => undefined))?.find(
+          (s) => s.msid === last.mediaSourceId
+        );
+      return record ? { file: record, at: last.at } : undefined;
+    }
   );
   // Every request, served from the copy or not: which file, and how it was known.
   logger.info(
