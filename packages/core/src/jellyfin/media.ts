@@ -938,6 +938,24 @@ const languageKey = (code: string | undefined) =>
   code ? (tagLanguage(code) ?? code.toLowerCase()) : undefined;
 
 /**
+ * Whether the player will turn on an added subtitle by itself: a mode that
+ * picks one in the user's languages, and one listed in them.
+ */
+export function wantsAddedSubtitle(
+  record: MediaSourceRecord,
+  mode: string,
+  languages: string[]
+): boolean {
+  if (mode !== 'Always' && mode !== 'Smart') return false;
+  const wanted = new Set(languages.map(languageKey).filter(Boolean));
+  return record.subtitles.some(
+    (s) =>
+      !isBrokenSubtitle(s.url) &&
+      wanted.has(languageKey(subtitleLanguage(s.lang).code))
+  );
+}
+
+/**
  * The machine translation worth starting before it is opened: the addon's
  * first "Make" entry in the first of the user's subtitle languages that has no
  * subtitle of its own, unless one before it has. That is the track a player

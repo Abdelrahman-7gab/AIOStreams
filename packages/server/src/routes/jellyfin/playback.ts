@@ -18,6 +18,7 @@ import {
   resolveByClient,
   translationToMake,
   prepareFile,
+  wantsAddedSubtitle,
   rememberSubtitles,
   subtitleLanguage,
   subtitleSyncEnabled,
@@ -346,7 +347,13 @@ async function playbackInfo(req: Request, res: Response) {
         filename: record.filename,
         size: record.size,
       };
-      void prepareFile(file).catch(() => undefined);
+      void prepareFile(file, {
+        subtitleComing: wantsAddedSubtitle(
+          record,
+          tracks.subtitleMode,
+          tracks.subtitleLanguages
+        ),
+      }).catch(() => undefined);
       void rememberSubtitles(
         file,
         record.subtitles.map((s) => ({

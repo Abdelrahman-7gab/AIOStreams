@@ -36,8 +36,9 @@ const MAX_CACHED_BYTES = 512 * 1024;
  * How long a request waits for the file's timings. The first look at a file can
  * take minutes on a slow CDN, past a player's own timeout; past this the
  * original subtitle is served and the read carries on for the next request.
+ * The request limit below caps it.
  */
-const RETIME_BUDGET_MS = 10_000;
+const RETIME_BUDGET_MS = 16_000;
 /**
  * The whole request stays under the TV app's 20 s subtitle limit: a
  * translation's wait (17 s) leaves the retime what is left of 18 s.
