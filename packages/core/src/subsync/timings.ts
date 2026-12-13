@@ -26,11 +26,12 @@ export interface TrackTimings {
  */
 export async function readFileTimings(
   fileUrl: string,
-  timeoutMs: number
+  timeoutMs: number,
+  why?: string[]
 ): Promise<TrackTimings[] | null> {
   const reader = rangeReader(fileUrl, timeoutMs);
   const start = await readAll(reader, 0, HEAD_BYTES);
-  const mkv = await openMatroska(reader, start);
+  const mkv = await openMatroska(reader, start, why);
   if (mkv)
     return mkv.subtitles.map((track) => ({
       number: track.number,
@@ -41,7 +42,10 @@ export async function readFileTimings(
     }));
   // MP4 keeps every sample's time in its header, subtitles included.
   const mp4 = await openMp4(reader, start);
-  if (!mp4?.subtitles.length) return null;
+  if (!mp4?.subtitles.length) {
+    if (mp4) why?.push('mp4 without a subtitle track');
+    return null;
+  }
   return mp4.subtitles.map((track) => ({
     number: track.number,
     language: track.language,

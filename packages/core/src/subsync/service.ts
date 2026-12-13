@@ -272,7 +272,8 @@ export function referenceFor(link: SyncLink): Promise<Span[] | null> {
     let reference: Span[] | null = null;
     try {
       const url = await finalUrl(link.fileUrl, FILE_TIMEOUT_MS);
-      const tracks = await readFileTimings(url, FILE_TIMEOUT_MS);
+      const why: string[] = [];
+      const tracks = await readFileTimings(url, FILE_TIMEOUT_MS, why);
       reference = tracks ? pickReference(tracks) : null;
       // Info: which files have no subtitle of their own to time against.
       logger.info(
@@ -282,7 +283,8 @@ export function referenceFor(link: SyncLink): Promise<Span[] | null> {
             tracks?.map(
               (t) =>
                 `${t.number}:${t.language ?? '?'}:${t.kind}:${t.lines.length}`
-            ) ?? 'unreadable container',
+            ) ??
+            (why.join('; ') || 'unreadable container'),
           referenceLines: reference?.length ?? 0,
           ms: Date.now() - started,
         },
