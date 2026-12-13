@@ -18,6 +18,7 @@ import {
 } from '@aiostreams/core';
 import { jfOptional, param } from './context.js';
 import { ensureMemo, locate, pickSource } from './playback.js';
+import { streamedOf } from './streamedVersion.js';
 import { withinBudget } from './retimeBudget.js';
 import { markSubtitleBroken } from './brokenSubtitles.js';
 
@@ -157,13 +158,20 @@ async function subtitleHandler(req: Request, res: Response) {
     return;
   }
   const to = formatOf(param(req, 'format'));
-  // Timed to the file this source plays, once its own subtitle can be read.
+  // Timed to the file this user is streaming, which a client may not have
+  // named here, once its own subtitle can be read.
+  const playing = streamedOf(loc.ctx.uuid, loc.itemId, memo.sources) ?? source;
+  if (playing && source && playing.msid !== source.msid)
+    logger.info(
+      { asked: source.filename, playing: playing.filename },
+      'subtitle asked for another version than the one playing: timed to the one playing'
+    );
   const sync =
-    subtitleSyncEnabled() && source && (source.filename || source.size)
+    subtitleSyncEnabled() && playing && (playing.filename || playing.size)
       ? await createSyncLink(track.url, {
-          url: source.url,
-          filename: source.filename,
-          size: source.size,
+          url: playing.url,
+          filename: playing.filename,
+          size: playing.size,
         }).catch(() => undefined)
       : undefined;
   const key = `${track.url}|${to}${sync ? `|${sync.link.fileKey}` : ''}`;
@@ -226,7 +234,7 @@ async function subtitleHandler(req: Request, res: Response) {
     logger.info(
       {
         item: memo.videoId,
-        file: source?.filename,
+        file: playing?.filename,
         track: subtitleLogId(track.url),
         lang: track.lang,
         aheadTranslation,
