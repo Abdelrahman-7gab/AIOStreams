@@ -1,0 +1,349 @@
+import { execFile, spawn } from 'node:child_process';
+import { Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+import { appConfig, makeRequest } from '../utils/index.js';
+import { withLoopbackUrl, type FileReader } from '../media-info/loopback.js';
+import { alignSubtitles, type Span } from './align.js';
+import type { RetimePlan } from './plan.js';
+
+/*
+ * When a file has no subtitle of its own, its speech stands in: a few short
+ * stretches of its audio, spread across it, are fetched by range and run
+ * through a speech detector (Silero VAD), and a subtitle is matched against
+ * when people talk. Only stretches are read, so a whole episode costs a few
+ * tens of megabytes and seconds, not the whole file.
+ */
+
+/** Where in the file the stretches start, as shares of its length. */
+const AT = [0.1, 0.3, 0.5, 0.7, 0.9];
+const STRETCH_S = 30;
+const RATE = 16_000;
+/** Silero's frame at 16 kHz, and the samples of the frame before it it is shown. */
+const FRAME = 512;
+const CONTEXT = 64;
+const FRAME_MS = (FRAME / RATE) * 1000;
+/**
+ * Speech starts above `ON` and ends below `OFF`: low, as lapse finds, since
+ * the matching forgives noise taken for speech better than missed speech.
+ */
+const ON = 0.3;
+const OFF = 0.2;
+/** Quiet audio is raised until its loud end (90th percentile) reaches this, at most `MAX_BOOST` times. */
+const LOUD_RMS = 0.1;
+const MAX_BOOST = 12;
+const MIN_SPEECH_MS = 250;
+/** Shorter pauses don't end speech. */
+const MIN_PAUSE_MS = 100;
+const WHOLE_LIMIT_MS = 600_000;
+/** How far one stretch may be from the whole's delay, and how close stretches must agree. */
+const STRETCH_LIMIT_MS = 5000;
+const AGREE_MS = 300;
+const MIN_AGREE = 3;
+const FFMPEG_TIMEOUT_MS = 30_000;
+
+export type AudioSyncMode = 'off' | 'measure' | 'on';
+
+/**
+ * `SUBTITLE_AUDIO_SYNC`: `on` retimes files without a subtitle of their own
+ * to their speech; `measure` (the default) only logs what it would do, and how
+ * it compares with the file's own subtitle where there is one; `off` skips it.
+ */
+export function audioSyncMode(): AudioSyncMode {
+  const mode = process.env.SUBTITLE_AUDIO_SYNC?.toLowerCase();
+  return mode === 'on' || mode === 'off' ? mode : 'measure';
+}
+
+/** One stretch of the file and when people speak in it, in file time. */
+export interface SpeechStretch {
+  startMs: number;
+  endMs: number;
+  speech: Span[];
+}
+
+const MODEL = fileURLToPath(
+  new URL('../../../../resources/silero_vad.onnx', import.meta.url)
+);
+const ffmpegPath = () => process.env.FFMPEG_PATH || 'ffmpeg';
+
+type Ort = typeof import('onnxruntime-node');
+let session: Promise<{
+  ort: Ort;
+  run: import('onnxruntime-node').InferenceSession;
+}> | null = null;
+
+function model() {
+  session ??= (async () => {
+    const ort = await import('onnxruntime-node');
+    const run = await ort.InferenceSession.create(MODEL, {
+      intraOpNumThreads: 1,
+      interOpNumThreads: 1,
+    });
+    return { ort, run };
+  })().catch((error) => {
+    session = null;
+    throw error;
+  });
+  return session;
+}
+
+/**
+ * Silero's speech chance for each frame of every stretch, the stretches run
+ * side by side as one batch.
+ */
+async function speechChances(stretches: Float32Array[]): Promise<number[][]> {
+  const { ort, run } = await model();
+  const batch = stretches.length;
+  const frames = Math.max(
+    0,
+    ...stretches.map((s) => Math.floor(s.length / FRAME))
+  );
+  let state = new ort.Tensor('float32', new Float32Array(2 * batch * 128), [
+    2,
+    batch,
+    128,
+  ]);
+  const sr = new ort.Tensor('int64', BigInt64Array.from([BigInt(RATE)]), []);
+  const width = CONTEXT + FRAME;
+  const chances = stretches.map(() => [] as number[]);
+  for (let f = 0; f < frames; f++) {
+    const input = new Float32Array(batch * width);
+    stretches.forEach((s, b) => {
+      const from = f * FRAME - CONTEXT;
+      for (let i = 0; i < width; i++) {
+        const at = from + i;
+        input[b * width + i] = at >= 0 && at < s.length ? s[at] : 0;
+      }
+    });
+    const out = await run.run({
+      input: new ort.Tensor('float32', input, [batch, width]),
+      state,
+      sr,
+    });
+    state = out.stateN as typeof state;
+    const p = out.output.data as Float32Array;
+    for (let b = 0; b < batch; b++) chances[b].push(p[b]);
+  }
+  return chances;
+}
+
+/** Frames' speech chances as spans of speech, `offsetMs` added. */
+export function speechSpans(chances: number[], offsetMs: number): Span[] {
+  const spans: Span[] = [];
+  let start = -1;
+  let quietSince = -1;
+  const close = (endFrame: number) => {
+    const startMs = start * FRAME_MS;
+    const endMs = endFrame * FRAME_MS;
+    if (endMs - startMs >= MIN_SPEECH_MS) {
+      const last = spans.at(-1);
+      if (last && startMs + offsetMs - last.endMs < MIN_PAUSE_MS)
+        last.endMs = endMs + offsetMs;
+      else spans.push({ startMs: startMs + offsetMs, endMs: endMs + offsetMs });
+    }
+    start = -1;
+  };
+  chances.forEach((p, f) => {
+    if (start < 0) {
+      if (p >= ON) {
+        start = f;
+        quietSince = -1;
+      }
+    } else if (p < OFF) {
+      if (quietSince < 0) quietSince = f;
+      if ((f - quietSince) * FRAME_MS >= MIN_PAUSE_MS) close(quietSince);
+    } else quietSince = -1;
+  });
+  if (start >= 0) close(quietSince >= 0 ? quietSince : chances.length);
+  return spans;
+}
+
+function run(path: string, args: string[], timeoutMs: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(path, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const out: Buffer[] = [];
+    let err = '';
+    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+    child.stdout.on('data', (b: Buffer) => out.push(b));
+    child.stderr.on('data', (b: Buffer) => (err = (err + b).slice(-500)));
+    child.on('error', (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve(Buffer.concat(out));
+      else reject(new Error(`${path} ended with ${code}: ${err.trim()}`));
+    });
+  });
+}
+
+function durationOf(url: string, ffprobe: string): Promise<number | null> {
+  return new Promise((resolve) => {
+    execFile(
+      ffprobe,
+      [
+        '-v',
+        'error',
+        '-show_entries',
+        'format=duration',
+        '-of',
+        'default=nw=1:nk=1',
+        url,
+      ],
+      { timeout: FFMPEG_TIMEOUT_MS },
+      (error, stdout) => {
+        const s = Number(String(stdout).trim());
+        resolve(!error && s > 0 ? s : null);
+      }
+    );
+  });
+}
+
+/** A stretch of audio as 16 kHz mono samples. */
+async function stretchAudio(url: string, fromS: number): Promise<Float32Array> {
+  const pcm = await run(
+    ffmpegPath(),
+    [
+      ...['-nostdin', '-hide_banner', '-loglevel', 'error'],
+      ...['-ss', fromS.toFixed(3), '-t', String(STRETCH_S), '-i', url],
+      ...['-map', '0:a:0', '-vn', '-sn', '-dn'],
+      ...['-ac', '1', '-ar', String(RATE), '-f', 's16le', 'pipe:1'],
+    ],
+    FFMPEG_TIMEOUT_MS
+  );
+  const samples = new Float32Array(pcm.length >> 1);
+  for (let i = 0; i < samples.length; i++)
+    samples[i] = pcm.readInt16LE(i * 2) / 32768;
+  return normalised(samples);
+}
+
+/** `samples` raised so quietly mixed dialogue reaches Silero at a usual level (lapse's gain step). */
+export function normalised(samples: Float32Array): Float32Array {
+  const rms: number[] = [];
+  for (let at = 0; at + FRAME <= samples.length; at += FRAME) {
+    let sum = 0;
+    for (let i = at; i < at + FRAME; i++) sum += samples[i] * samples[i];
+    rms.push(Math.sqrt(sum / FRAME));
+  }
+  if (!rms.length) return samples;
+  rms.sort((a, b) => a - b);
+  const loud = rms[Math.floor(rms.length * 0.9)];
+  const boost =
+    loud > 0 ? Math.min(MAX_BOOST, Math.max(1, LOUD_RMS / loud)) : 1;
+  if (boost === 1) return samples;
+  for (let i = 0; i < samples.length; i++)
+    samples[i] = Math.max(-1, Math.min(1, samples[i] * boost));
+  return samples;
+}
+
+/** The file at `url`, its final address, read by range for ffmpeg. */
+async function remoteFile(url: string, timeoutMs: number): Promise<FileReader> {
+  const res = await makeRequest(url, {
+    timeout: timeoutMs,
+    method: 'GET',
+    ignoreRecursion: true,
+    headers: { Range: 'bytes=0-0' },
+  });
+  res.body?.cancel().catch(() => {});
+  const size = Number(res.headers.get('content-range')?.split('/')[1]);
+  if (res.status !== 206 || !(size > 0))
+    throw new Error(`the file answered ${res.status} without its size`);
+  return {
+    size,
+    async open(start, end, signal) {
+      const part = await makeRequest(url, {
+        timeout: timeoutMs,
+        signal,
+        method: 'GET',
+        ignoreRecursion: true,
+        headers: { Range: `bytes=${start}-${end - 1}` },
+      });
+      if (part.status !== 206 || !part.body)
+        throw new Error(`the file answered ${part.status} to a range read`);
+      return Readable.fromWeb(part.body as never);
+    },
+  };
+}
+
+/**
+ * When people speak in stretches spread across the file at `url` (its final
+ * address); null when it can't be read or isn't long enough to sample.
+ */
+export async function readSpeech(
+  url: string,
+  timeoutMs: number
+): Promise<SpeechStretch[] | null> {
+  const file = await remoteFile(url, timeoutMs);
+  const ffprobe = appConfig.mediaInfo.ffprobePath;
+  return withLoopbackUrl(file, (local) => speechAt(local, ffprobe));
+}
+
+/** `readSpeech` for a file ffmpeg can seek in at `url`. */
+export async function speechAt(
+  url: string,
+  ffprobe: string
+): Promise<SpeechStretch[] | null> {
+  const seconds = await durationOf(url, ffprobe);
+  if (!seconds || seconds < STRETCH_S * AT.length) return null;
+  const starts = AT.map((share) =>
+    Math.max(0, Math.min(seconds - STRETCH_S, seconds * share))
+  );
+  const audio = await Promise.all(starts.map((s) => stretchAudio(url, s)));
+  const chances = await speechChances(audio);
+  return starts.map((s, i) => ({
+    startMs: s * 1000,
+    endMs: s * 1000 + (audio[i].length / RATE) * 1000,
+    speech: speechSpans(chances[i], s * 1000),
+  }));
+}
+
+/** How a subtitle lines up with the file's speech, for logs. */
+export interface SpeechMatch {
+  plan: RetimePlan | null;
+  /** Each stretch's delay from the whole's, or null where it matched nothing clearly. */
+  stretches: (number | null)[];
+  agreeing: number;
+}
+
+/**
+ * How to retime `target` to the speech heard in `stretches`: one frame rate
+ * and one delay, kept only when at least `MIN_AGREE` stretches, spread across
+ * the file, each clearly find the same delay. A subtitle that drifts, was cut
+ * differently or matches nothing gets no plan.
+ */
+export function planFromSpeech(
+  stretches: SpeechStretch[],
+  target: Span[]
+): SpeechMatch {
+  const heard = stretches.flatMap((s) => s.speech);
+  const whole = alignSubtitles(heard, target, WHOLE_LIMIT_MS);
+  if (!whole) return { plan: null, stretches: [], agreeing: 0 };
+  const moved = target.map((l) => ({
+    startMs: l.startMs * whole.ratio + whole.delayMs,
+    endMs: l.endMs * whole.ratio + whole.delayMs,
+  }));
+  const found = stretches.map((s) => {
+    if (s.speech.length < 3) return null;
+    const local = alignSubtitles(s.speech, moved, STRETCH_LIMIT_MS, [1]);
+    return local?.confident ? local.delayMs : null;
+  });
+  const clear = found.filter((d): d is number => d !== null);
+  const middle = [...clear].sort((a, b) => a - b)[clear.length >> 1] ?? 0;
+  const agreeing = clear.filter((d) => Math.abs(d - middle) <= AGREE_MS);
+  if (agreeing.length < MIN_AGREE)
+    return { plan: null, stretches: found, agreeing: agreeing.length };
+  const delayMs =
+    whole.delayMs +
+    Math.round(agreeing.reduce((a, b) => a + b, 0) / agreeing.length);
+  return {
+    plan: {
+      ratio: whole.ratio,
+      delays: target.map(() => delayMs),
+      parts: [{ fromLine: 0, delayMs }],
+      fit: agreeing.length / stretches.length,
+      chance: 0,
+    },
+    stretches: found,
+    agreeing: agreeing.length,
+  };
+}

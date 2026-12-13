@@ -17,6 +17,8 @@ import {
   resolveByPlaySession,
   resolveByClient,
   translationToMake,
+  prepareFile,
+  subtitleSyncEnabled,
   subtitleLogId,
   writeClientSession,
   writePlaybackMemo,
@@ -328,6 +330,13 @@ async function playbackInfo(req: Request, res: Response) {
       ? translationToMake(record, tracks.subtitleLanguages)
       : undefined;
     if (made) startTranslation(made.url, made.lang);
+    // Its own subtitle (else its speech) read now, ready when subtitles are asked for.
+    if (record && subtitleSyncEnabled() && (record.filename || record.size))
+      void prepareFile({
+        url: record.url,
+        filename: record.filename,
+        size: record.size,
+      }).catch(() => undefined);
     if (record)
       logger.info(
         {

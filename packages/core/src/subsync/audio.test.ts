@@ -1,0 +1,90 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { planFromSpeech, speechSpans, type SpeechStretch } from './audio.js';
+import type { Span } from './align.js';
+
+/** Dialogue lines with uneven gaps, as a seeded generator gives them. */
+function dialogue(seed: number, untilMs: number): Span[] {
+  let x = seed;
+  const next = () => (x = (x * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+  const lines: Span[] = [];
+  for (let t = 1000; t < untilMs;) {
+    const startMs = t + 600 + next() * 3000;
+    const endMs = startMs + 800 + next() * 3500;
+    lines.push({ startMs, endMs });
+    t = endMs;
+  }
+  return lines;
+}
+
+/** What speech detection hears of `lines` in five 30 s stretches. */
+function heard(lines: Span[], lengthMs: number): SpeechStretch[] {
+  return [0.1, 0.3, 0.5, 0.7, 0.9].map((share) => {
+    const startMs = share * lengthMs;
+    const endMs = startMs + 30_000;
+    return {
+      startMs,
+      endMs,
+      speech: lines
+        .filter((l) => l.endMs > startMs && l.startMs < endMs)
+        .map((l) => ({ startMs: l.startMs + 40, endMs: l.endMs - 60 })),
+    };
+  });
+}
+
+const LENGTH = 40 * 60_000;
+
+describe('planFromSpeech', () => {
+  const lines = dialogue(1, LENGTH);
+  const speech = heard(lines, LENGTH);
+
+  it('finds a subtitle running 2.5 s early', () => {
+    const early = lines.map((l) => ({
+      startMs: l.startMs - 2500,
+      endMs: l.endMs - 2500,
+    }));
+    const { plan, agreeing } = planFromSpeech(speech, early);
+    assert.ok(plan);
+    assert.equal(plan.ratio, 1);
+    assert.ok(Math.abs(plan.parts[0].delayMs - 2500) < 100);
+    assert.ok(agreeing >= 3);
+  });
+
+  it('finds a subtitle made for 25 fps', () => {
+    const r = 25 / (24000 / 1001);
+    const pal = lines.map((l) => ({
+      startMs: l.startMs / r,
+      endMs: l.endMs / r,
+    }));
+    const { plan } = planFromSpeech(speech, pal);
+    assert.ok(plan);
+    assert.ok(Math.abs(plan.ratio - r) < 1e-6);
+  });
+
+  it('refuses a subtitle for another file', () => {
+    const { plan } = planFromSpeech(speech, dialogue(99, LENGTH));
+    assert.equal(plan, null);
+  });
+});
+
+describe('speechSpans', () => {
+  const frame = 32;
+  it('joins short pauses and drops short blips', () => {
+    // 20 frames of speech, a 2-frame pause, 20 more; later a 3-frame blip.
+    const p = [
+      ...Array(20).fill(0.9),
+      0.1,
+      0.1,
+      ...Array(20).fill(0.9),
+      ...Array(30).fill(0),
+      0.9,
+      0.9,
+      0.9,
+      ...Array(10).fill(0),
+    ];
+    const spans = speechSpans(p, 1000);
+    assert.equal(spans.length, 1);
+    assert.equal(spans[0].startMs, 1000);
+    assert.equal(spans[0].endMs, 1000 + 42 * frame);
+  });
+});

@@ -9,7 +9,14 @@ import { tagLanguage } from '../utils/languages.js';
 import type { Span } from './align.js';
 import { planRetime, type PlanNote, type RetimePlan } from './plan.js';
 import { finalUrl } from './reader.js';
-import { applyPlan, readTimes } from './retime.js';
+import {
+  audioSyncMode,
+  planFromSpeech,
+  readSpeech,
+  type SpeechMatch,
+  type SpeechStretch,
+} from './audio.js';
+import { applyPlan, readTimes, type TimedBody } from './retime.js';
 import { pickReference, readFileTimings } from './timings.js';
 
 const logger = createLogger('subsync');
@@ -93,6 +100,19 @@ const synced = () =>
     }
   );
 
+const speeches = () =>
+  Cache.getInstance<string, SpeechStretch[] | 'none'>(
+    'subsync-speech',
+    16 * MB,
+    'memory',
+    {
+      sizeOf: (s: SpeechStretch[] | 'none') =>
+        s === 'none'
+          ? 64
+          : s.reduce((sum, x) => sum + x.speech.length * 48 + 96, 64),
+    }
+  );
+
 const outcomes = () =>
   Cache.getInstance<string, SyncOutcome>('subsync-outcome', 4 * MB, 'memory', {
     sizeOf: () => 96,
@@ -151,16 +171,29 @@ export async function findOffered(
   );
 }
 
+const fileKeyOf = (file: OfferedFile) =>
+  hash(
+    file.size && file.filename
+      ? `${baseName(file.filename)}|${file.size}`
+      : file.url
+  );
+
+/**
+ * Starts reading what `file` is timed by as it starts playing, so its
+ * subtitles find it ready: its own subtitle, else its speech.
+ */
+export async function prepareFile(file: OfferedFile): Promise<void> {
+  const link = { subtitleUrl: '', fileUrl: file.url, fileKey: fileKeyOf(file) };
+  const reference = await referenceFor(link);
+  if (!reference && audioSyncMode() !== 'off') await speechFor(link);
+}
+
 /** A token for a synced link to `subtitleUrl` timed to `file`. */
 export async function createSyncLink(
   subtitleUrl: string,
   file: OfferedFile
 ): Promise<{ token: string; link: SyncLink }> {
-  const fileKey = hash(
-    file.size && file.filename
-      ? `${baseName(file.filename)}|${file.size}`
-      : file.url
-  );
+  const fileKey = fileKeyOf(file);
   const token = hash(`${subtitleUrl}|${fileKey}`);
   const link = { subtitleUrl, fileUrl: file.url, fileKey };
   await links().set(token, link, LINK_TTL_S);
@@ -213,6 +246,108 @@ export function referenceFor(link: SyncLink): Promise<Span[] | null> {
   })().finally(() => loading.delete(link.fileKey));
   loading.set(link.fileKey, load);
   return load;
+}
+
+const SPEECH_TTL_S = 24 * 3600;
+/** Files read for their speech at once; more wait for a later request. */
+const MAX_SPEECH_READS = 2;
+const readingSpeech = new Map<string, Promise<SpeechStretch[] | null>>();
+
+/** When people speak in the file `link` names, read once per file however many ask. */
+export function speechFor(link: SyncLink): Promise<SpeechStretch[] | null> {
+  const running = readingSpeech.get(link.fileKey);
+  if (running) return running;
+  if (readingSpeech.size >= MAX_SPEECH_READS) return Promise.resolve(null);
+  const load = (async () => {
+    const kept = await speeches().get(link.fileKey);
+    if (kept) return kept === 'none' ? null : kept;
+    const started = Date.now();
+    let speech: SpeechStretch[] | null = null;
+    try {
+      const url = await finalUrl(link.fileUrl, FILE_TIMEOUT_MS);
+      speech = await readSpeech(url, FILE_TIMEOUT_MS);
+      logger.info(
+        {
+          fileKey: link.fileKey.slice(0, 12),
+          stretches: speech?.map(
+            (s) =>
+              `${Math.round(s.startMs / 1000)}s:${s.speech.length} spans:${Math.round(
+                s.speech.reduce((sum, x) => sum + x.endMs - x.startMs, 0) / 1000
+              )}s speech`
+          ),
+          ms: Date.now() - started,
+        },
+        'read the file’s speech'
+      );
+    } catch (error) {
+      logger.warn(
+        {
+          fileKey: link.fileKey.slice(0, 12),
+          error: error instanceof Error ? error.message : String(error),
+          ms: Date.now() - started,
+        },
+        'could not read the file’s speech'
+      );
+    }
+    await speeches().set(
+      link.fileKey,
+      speech ?? 'none',
+      speech ? SPEECH_TTL_S : NO_REFERENCE_TTL_S
+    );
+    return speech;
+  })().finally(() => readingSpeech.delete(link.fileKey));
+  readingSpeech.set(link.fileKey, load);
+  return load;
+}
+
+/** Subtitles already measured against a file's speech, so each is logged once. */
+const measured = new Set<string>();
+
+/**
+ * Logs how `target` lines up with the file's speech and, where the file has
+ * its own subtitle, how far that is from the plan its own subtitle gave: what
+ * shows whether timing by speech can be trusted.
+ */
+async function measureSpeech(
+  link: SyncLink,
+  target: Span[],
+  filePlan: RetimePlan | null | undefined
+): Promise<SpeechMatch | null> {
+  const key = `${link.fileKey}|${link.subtitleUrl}`;
+  if (measured.has(key)) return null;
+  if (measured.size > 2000) measured.clear();
+  measured.add(key);
+  const speech = await speechFor(link);
+  if (!speech) return null;
+  const match = planFromSpeech(speech, target);
+  const heard = match.plan && {
+    ratio: Math.round(match.plan.ratio * 1e5) / 1e5,
+    delayMs: match.plan.parts[0].delayMs,
+  };
+  const own =
+    filePlan === undefined
+      ? 'no file subtitle'
+      : filePlan && {
+          ratio: Math.round(filePlan.ratio * 1e5) / 1e5,
+          delaysMs: filePlan.parts.map((p) => Math.round(p.delayMs)),
+        };
+  logger.info(
+    {
+      mode: audioSyncMode(),
+      fileKey: link.fileKey.slice(0, 12),
+      track: subtitleLogId(link.subtitleUrl),
+      bySpeech: heard ?? 'no clear match',
+      stretches: match.stretches,
+      agreeing: `${match.agreeing}/${speech.length}`,
+      byFileSubtitle: own ?? 'no clear match',
+      differenceMs:
+        heard && filePlan && filePlan.parts.length === 1
+          ? Math.round(heard.delayMs - filePlan.parts[0].delayMs)
+          : undefined,
+    },
+    'measured a subtitle against the file’s speech'
+  );
+  return match;
 }
 
 export interface SubtitleAnswer {
@@ -315,8 +450,8 @@ export interface SubtitleJudgement {
   body: string | null;
   outcome: SyncOutcome;
   lines?: number;
-  /** Whether the file had a subtitle of its own to time against. */
-  reference?: boolean;
+  /** What it was timed against: the file's own subtitle, its speech, or nothing. */
+  reference?: 'file subtitle' | 'speech' | 'none';
   plan?: Pick<RetimePlan, 'ratio' | 'fit' | 'chance'> & { delaysMs: number[] };
 }
 
@@ -330,37 +465,79 @@ export async function judgeToFile(
   const lines = timed.spans.length;
   if (lines < MIN_LINES) return { body: null, outcome: 'notice', lines };
   const reference = await referenceFor(link);
-  if (!reference)
-    return { body: null, outcome: 'unchecked', lines, reference: false };
+  const mode = audioSyncMode();
+  if (!reference) {
+    const none = {
+      body: null,
+      outcome: 'unchecked' as const,
+      lines,
+      reference: 'none' as const,
+    };
+    if (mode === 'off') return none;
+    const measuring = measureSpeech(link, timed.spans, undefined).catch(
+      () => null
+    );
+    if (mode === 'measure') return none;
+    const match = await measuring;
+    // Measured before, so this request didn't measure: plan from what's kept.
+    const plan = match
+      ? match.plan
+      : await speechFor(link).then((speech) =>
+          speech ? planFromSpeech(speech, timed.spans).plan : undefined
+        );
+    if (plan === undefined) return none;
+    if (!plan)
+      return { body: null, outcome: 'unmatched', lines, reference: 'speech' };
+    return planned(timed, plan, link, 'speech');
+  }
   const why: PlanNote[] = [];
   const plan = planRetime(reference, timed.spans, why);
+  if (mode !== 'off')
+    void measureSpeech(link, timed.spans, plan).catch(() => null);
   if (!plan) {
     logger.debug(
       { subtitle: link.subtitleUrl, lines: timed.spans.length, why },
       'the subtitle doesn’t match this file'
     );
-    return { body: null, outcome: 'unmatched', lines, reference: true };
+    return {
+      body: null,
+      outcome: 'unmatched',
+      lines,
+      reference: 'file subtitle',
+    };
   }
+  return planned(timed, plan, link, 'file subtitle');
+}
+
+/** `timed` retimed by `plan`, unless it already matches. */
+function planned(
+  timed: TimedBody,
+  plan: RetimePlan,
+  link: SyncLink,
+  reference: 'file subtitle' | 'speech'
+): SubtitleJudgement {
+  const lines = timed.spans.length;
   // Already in time: moving lines by less than a frame or two changes nothing anyone sees.
   if (
     plan.ratio === 1 &&
     plan.parts.every((p) => Math.abs(p.delayMs) < IN_SYNC_MS)
   ) {
     logger.debug(
-      { subtitle: link.subtitleUrl, fit: plan.fit, chance: plan.chance },
+      { subtitle: link.subtitleUrl, reference, fit: plan.fit },
       'the subtitle is already in time with this file'
     );
     return {
       body: null,
       outcome: 'in-time',
       lines,
-      reference: true,
+      reference,
       plan: planSummary(plan),
     };
   }
   logger.debug(
     {
       subtitle: link.subtitleUrl,
+      reference,
       ratio: plan.ratio,
       parts: plan.parts,
       fit: plan.fit,
@@ -372,7 +549,7 @@ export async function judgeToFile(
     body: applyPlan(timed, plan),
     outcome: 'retimed',
     lines,
-    reference: true,
+    reference,
     plan: planSummary(plan),
   };
 }
