@@ -17,6 +17,10 @@ import {
   resolveByPlaySession,
   resolveByClient,
   translationToMake,
+  languageForOwnTrack,
+  ownTrackToken,
+  submakerOf,
+  subtitleLanguage,
   prepareFile,
   subtitleSyncEnabled,
   subtitleLogId,
@@ -326,6 +330,12 @@ async function playbackInfo(req: Request, res: Response) {
   if (bodyOf(req).SkipSubtitles !== true) {
     await enrichSourceSubtitles(loc.ctx, memo, target);
     const record = memo.sources.find((s) => s.msid === target);
+    if (record && (await addOwnTrackTranslation(loc.ctx, record, tracks)))
+      await writePlaybackMemo(
+        memo,
+        loc.ctx.scope(),
+        loc.ctx.profile.id || undefined
+      );
     const made = record
       ? translationToMake(record, tracks.subtitleLanguages)
       : undefined;
@@ -379,6 +389,57 @@ async function playbackInfo(req: Request, res: Response) {
     fields: fieldsOf(req),
   });
   res.json({ MediaSources: sources, PlaySessionId: memo.psid });
+}
+
+/**
+ * With no subtitle at all in a wanted language, an "AI Generated" one made by
+ * SubMaker from the file's own text track: listed like SubMaker's own "Make"
+ * entries, so it is made ahead of the play and waited for the same way.
+ */
+async function addOwnTrackTranslation(
+  ctx: {
+    userData: {
+      presets?: { enabled: boolean; options: Record<string, unknown> }[];
+    };
+  },
+  record: MediaSourceRecord,
+  tracks: { subtitleLanguages: string[] }
+): Promise<boolean> {
+  const base = appConfig.bootstrap.baseUrl?.replace(/\/+$/, '');
+  if (!base || !(record.filename || record.size)) return false;
+  const lang = languageForOwnTrack(record, tracks.subtitleLanguages);
+  if (!lang) return false;
+  const presets = (ctx.userData.presets ?? []).filter((p) => p.enabled);
+  const named = (p: (typeof presets)[number]) =>
+    String(p.options.name ?? '').toLowerCase();
+  const submaker = [
+    ...presets.filter((p) => !named(p).includes('passthrough')),
+    ...presets,
+  ]
+    .map((p) =>
+      typeof p.options.manifestUrl === 'string'
+        ? submakerOf(p.options.manifestUrl)
+        : null
+    )
+    .find(Boolean);
+  if (!submaker) return false;
+  const fileKey = `${record.filename ?? ''}|${record.size ?? record.url}`;
+  const token = await ownTrackToken(fileKey, {
+    fileUrl: record.url,
+    ...submaker,
+    lang,
+  });
+  const url = `${base}/stremio/own-track/${token}.srt`;
+  if (record.subtitles.some((s) => s.url === url)) return false;
+  const name = subtitleLanguage(lang).name ?? lang;
+  record.subtitles.push({
+    id: `own-track-${token.slice(0, 8)}`,
+    url,
+    lang: `Make ${name}`,
+    source: 'addon',
+    title: 'from the file’s own subtitle',
+  });
+  return true;
 }
 
 router.get('/Items/:itemId/PlaybackInfo', jfOptional(playbackInfo));
