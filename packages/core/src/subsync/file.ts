@@ -404,11 +404,16 @@ export const isFont = (file: Attachment) =>
 /** Null for a file that isn't Matroska or has no subtitle track. `start` is the file's first bytes. */
 export async function openMatroska(
   source: ByteReader,
-  start: Uint8Array
+  start: Uint8Array,
+  why?: string[]
 ): Promise<MkvFile | null> {
+  const fail = (reason: string) => {
+    why?.push(reason);
+    return null;
+  };
   const reader = withStart(source, start);
   const ebml = head(start, 0);
-  if (!ebml || ebml.id !== EBML || ebml.size < 0) return null;
+  if (!ebml || ebml.id !== EBML || ebml.size < 0) return fail('not Matroska');
   let segment: Child | undefined;
   for (const child of children(start, ebml.length + ebml.size, start.length)) {
     if (child.id === SEGMENT) {
@@ -416,7 +421,7 @@ export async function openMatroska(
       break;
     }
   }
-  if (!segment) return null;
+  if (!segment) return fail('no segment in the first bytes');
   const segmentAt = segment.data;
   const found = new Map<number, number>();
   const seen: number[] = [];
@@ -445,11 +450,11 @@ export async function openMatroska(
   }
   const at = (id: number) => found.get(id);
   const tracksAt = at(TRACKS);
-  if (tracksAt === undefined) return null;
+  if (tracksAt === undefined) return fail('tracks not found');
   const tracks = await readElement(reader, tracksAt, TRACKS);
-  if (!tracks) return null;
+  if (!tracks) return fail('tracks unreadable');
   const subtitles = await readTracks(tracks);
-  if (!subtitles.length) return null;
+  if (!subtitles.length) return fail('no subtitle track');
   let scaleMs = 1;
   const infoAt = at(INFO);
   const info =
