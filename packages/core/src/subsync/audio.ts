@@ -234,6 +234,13 @@ export function normalised(samples: Float32Array): Float32Array {
 }
 
 /**
+ * Bytes the five stretches may read: audio is interleaved with the video, so
+ * 30 s of a high-bitrate film is tens of MB, plus ffmpeg's read-ahead. The
+ * probe's 96 MB stopped them on 1080p files (seen 2026-12-13).
+ */
+const SPEECH_READ_CAP = 600 * 1024 * 1024;
+
+/**
  * When people speak in stretches spread across the file at `url`; null when
  * it can't be read or isn't long enough to sample. `timeoutMs` bounds it all.
  */
@@ -245,7 +252,7 @@ export async function readSpeech(
   const timer = setTimeout(() => abort.abort(), timeoutMs);
   try {
     // The probe's reader: it checks the answer is the file, not an error clip.
-    const file = await httpReader(url, abort.signal);
+    const file = await httpReader(url, abort.signal, {}, SPEECH_READ_CAP);
     const ffprobe = appConfig.mediaInfo.ffprobePath;
     return await withLoopbackUrl(file, (local) => speechAt(local, ffprobe));
   } finally {
