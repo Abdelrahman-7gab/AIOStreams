@@ -16,6 +16,7 @@ import {
   resolveByMediaSource,
   resolveByPlaySession,
   resolveByClient,
+  translationToMake,
   writeClientSession,
   writePlaybackMemo,
   type ContentDescriptor,
@@ -47,6 +48,7 @@ import {
   maxVersionsFor,
   resolvePlayback,
 } from './resolve.js';
+import { startTranslation } from './subtitles.js';
 
 const logger = createLogger('jellyfin');
 const router: Router = Router({ mergeParams: true });
@@ -317,14 +319,21 @@ async function playbackInfo(req: Request, res: Response) {
       loc.ctx.profile.id || undefined
     );
   const target = loc.requestedMsid ?? offered[0].msid;
-  if (bodyOf(req).SkipSubtitles !== true)
+  const tracks = await trackPreferences(loc.ctx);
+  if (bodyOf(req).SkipSubtitles !== true) {
     await enrichSourceSubtitles(loc.ctx, memo, target);
+    const record = memo.sources.find((s) => s.msid === target);
+    const made = record
+      ? translationToMake(record, tracks.subtitleLanguages)
+      : undefined;
+    if (made) startTranslation(made.url, made.lang);
+  }
   await applyProbedMediaInfo(loc.ctx, memo, target, {
     playing: isPlaying(req, loc),
   });
   const sources = mediaSourcesFrom(req, loc.ctx, memo, {
     firstId: named?.msid ?? loc.itemId,
-    tracks: await trackPreferences(loc.ctx),
+    tracks,
     offered: named ? [named] : offered,
     support,
     profile,

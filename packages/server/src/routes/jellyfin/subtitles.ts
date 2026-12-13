@@ -11,6 +11,7 @@ import {
   subtitleExtensionOf,
   subtitleFailureOf,
   subtitleSyncEnabled,
+  translationInProgress,
   type SubtitleFormat,
 } from '@aiostreams/core';
 import { jfOptional, param } from './context.js';
@@ -79,6 +80,43 @@ async function fetchSubtitle(
   }
 }
 
+/** How often a translation being made is asked for again. */
+const TRANSLATION_POLL_MS = 10_000;
+/** A translation not done by then is left to the addon's own reload. */
+const TRANSLATION_GIVE_UP_MS = 8 * 60_000;
+/** How long a finished translation is kept for its requests. */
+const TRANSLATION_KEEP_MS = 15 * 60_000;
+/**
+ * How long a subtitle request waits for a translation started on play. Under
+ * the app's players' own limits: mpv's 60 s, ExoPlayer has none.
+ */
+const TRANSLATION_WAIT_MS = 45_000;
+const translations = new Map<string, Promise<string | null>>();
+
+/**
+ * Starts a machine translation the user is about to open: asks for it until the
+ * addon has made all of it, keeping the finished subtitle for its request.
+ */
+export function startTranslation(url: string, lang: string): void {
+  if (translations.has(url)) return;
+  const job = (async () => {
+    const until = Date.now() + TRANSLATION_GIVE_UP_MS;
+    while (Date.now() < until) {
+      const fetched = await fetchSubtitle(url, lang);
+      if (fetched && !translationInProgress(fetched.raw))
+        return subtitleFailureOf(fetched.raw) ? null : fetched.raw;
+      await new Promise((r) => setTimeout(r, TRANSLATION_POLL_MS));
+    }
+    return null;
+  })().catch(() => null);
+  translations.set(url, job);
+  logger.info('started a machine translation ahead of its subtitle request');
+  void job.then((raw) => {
+    logger.info({ done: raw !== null }, 'machine translation ahead ended');
+    setTimeout(() => translations.delete(url), TRANSLATION_KEEP_MS).unref();
+  });
+}
+
 async function subtitleHandler(req: Request, res: Response) {
   const msid = param(req, 'mediaSourceId').replace(/-/g, '').toLowerCase();
   const loc = await locate(req, param(req, 'itemId'), {
@@ -116,7 +154,13 @@ async function subtitleHandler(req: Request, res: Response) {
   let converted = await bodyCache.get(key).catch(() => undefined);
   let cacheable = true;
   if (!converted) {
-    const fetched = await fetchSubtitle(track.url, track.lang);
+    const started = translations.get(track.url);
+    const made = started
+      ? await withinBudget(started, TRANSLATION_WAIT_MS)
+      : null;
+    const fetched = made
+      ? { raw: made, cacheable: true }
+      : await fetchSubtitle(track.url, track.lang);
     if (!fetched) {
       res.status(502).end();
       return;
