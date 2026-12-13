@@ -1,6 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { isMadeTranslation, translationToMake } from './media.js';
+import {
+  buildMediaStreams,
+  isMadeTranslation,
+  translationToMake,
+} from './media.js';
 import type { MediaSourceRecord, SubtitleTrack } from './types.js';
 
 const track = (lang: string, n: number): SubtitleTrack => ({
@@ -46,5 +50,24 @@ describe('isMadeTranslation', () => {
     assert.equal(isMadeTranslation({ lang: 'Make Arabic' }), true);
     assert.equal(isMadeTranslation({ lang: 'ara' }), false);
     assert.equal(isMadeTranslation({ lang: 'Arabic' }), false);
+  });
+});
+
+describe('buildMediaStreams', () => {
+  it('lists one machine translation per language, the one started ahead', () => {
+    const subs = [
+      track('eng', 1),
+      track('Make Arabic', 2),
+      track('Make Arabic', 3),
+      track('Make French', 4),
+    ];
+    const listed = buildMediaStreams(record(subs), {
+      subtitleFormat: () => 'srt',
+      subtitleUrl: (i) => `/s/${i}`,
+    }).filter((s) => s.Type === 'Subtitle');
+    assert.deepEqual(
+      listed.map((s) => s.Path),
+      ['/s/1000', '/s/1001', '/s/1003']
+    );
   });
 });

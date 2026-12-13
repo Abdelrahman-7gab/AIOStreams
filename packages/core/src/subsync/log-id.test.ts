@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { subtitleLogId } from './service.js';
+import { subtitleLogId, translationSource } from './service.js';
 
 const CONFIG = 'eyJzZWNyZXQiOiJrZXkifQ';
 
@@ -27,5 +27,17 @@ describe('subtitleLogId', () => {
       subtitleLogId('https://submaker.example/x/subtitle/bad%E0%A4/eng.srt'),
       'subtitle:bad%E0%A4'
     );
+  });
+});
+
+describe('translationSource', () => {
+  it('points a Make entry at the subtitle it translates', () => {
+    assert.equal(
+      translationSource(`https://submaker.example/addon/${CONFIG}/translate/v3_456/ara.srt?x=1`),
+      `https://submaker.example/addon/${CONFIG}/subtitle/v3_456/eng.srt`
+    );
+  });
+  it('leaves other subtitles alone', () => {
+    assert.equal(translationSource(`https://submaker.example/addon/${CONFIG}/subtitle/subdl_1/eng.srt`), null);
   });
 });

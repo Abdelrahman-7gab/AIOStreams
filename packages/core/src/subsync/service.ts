@@ -521,6 +521,31 @@ export interface SubtitleJudgement {
   plan?: Pick<RetimePlan, 'ratio' | 'fit' | 'chance'> & { delaysMs: number[] };
 }
 
+/**
+ * The subtitle a SubMaker machine translation was made from, which it copies
+ * the timings of, or null for anything else.
+ */
+export function translationSource(url: string): string | null {
+  const made = /^(.*)\/translate\/([^/?]+)\/[^/?]+(?:\?.*)?$/.exec(url);
+  return made ? `${made[1]}/subtitle/${made[2]}/eng.srt` : null;
+}
+
+/**
+ * The lines words are matched on: a translation's are in another language
+ * than the speech, so its source's, whose timings it shares.
+ */
+async function wordCues(text: string, link: SyncLink) {
+  const source = translationSource(link.subtitleUrl);
+  if (source)
+    try {
+      const { body } = await fetchSubtitle(source);
+      return parseSubtitle(new TextDecoder().decode(body));
+    } catch {
+      /* its own lines then: speech still matches them */
+    }
+  return parseSubtitle(text);
+}
+
 /** `text` against the file `link` names: the retimed text, if any, and how it came out. */
 export async function judgeToFile(
   text: string,
@@ -540,7 +565,7 @@ export async function judgeToFile(
       reference: 'none' as const,
     };
     if (mode === 'off') return none;
-    const cues = parseSubtitle(text);
+    const cues = await wordCues(text, link);
     const measuring = measureSpeech(link, timed.spans, undefined, cues).catch(
       () => null
     );
@@ -570,10 +595,11 @@ export async function judgeToFile(
   }
   const why: PlanNote[] = [];
   const plan = planRetime(reference, timed.spans, why);
-  if (mode !== 'off')
-    void measureSpeech(link, timed.spans, plan, parseSubtitle(text)).catch(
-      () => null
-    );
+  // Only to measure: a file with its own track never needs its speech.
+  if (mode === 'measure')
+    void wordCues(text, link)
+      .then((cues) => measureSpeech(link, timed.spans, plan, cues))
+      .catch(() => null);
   if (!plan) {
     logger.debug(
       {
