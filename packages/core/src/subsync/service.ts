@@ -300,7 +300,8 @@ export async function speechFor(
         wordSyncEnabled() && audioSyncMode() === 'measure'
       );
       speech = read?.stretches ?? null;
-      if (speech && read?.samples) holdAudio(link.fileKey, read.samples);
+      if (speech && read?.samples && wordSyncEnabled())
+        holdAudio(link.fileKey, read.samples);
       logger.info(
         {
           fileKey: link.fileKey.slice(0, 12),
@@ -360,15 +361,28 @@ function wordsFor(
   const running = transcribing.get(link.fileKey);
   if (running) return running;
   const held = heldAudio.get(link.fileKey);
-  if (!held) return Promise.resolve(null);
+  if (held && held.until < Date.now()) heldAudio.delete(link.fileKey);
   const work = (async () => {
     const started = Date.now();
     try {
-      const words = await transcribe(
-        held.samples,
-        speech.map((s) => s.startMs)
-      );
-      const heard = speech.map((s, i) => ({ ...s, words: words[i] }));
+      let heard: SpeechStretch[] | null;
+      if (held && held.until >= Date.now()) {
+        const words = await transcribe(
+          held.samples,
+          speech.map((s) => s.startMs)
+        );
+        heard = speech.map((s, i) => ({ ...s, words: words[i] }));
+      } else {
+        // Its audio is gone (a restart, or read long ago): read again, with words.
+        const read = await readSpeech(
+          selfRouted(link.fileUrl),
+          SPEECH_TIMEOUT_MS,
+          true
+        );
+        heard = read?.stretches.some((s) => s.words) ? read.stretches : null;
+      }
+      if (!heard) return null;
+      const words = heard.map((s) => s.words ?? []);
       heldAudio.delete(link.fileKey);
       await speeches().set(link.fileKey, heard, SPEECH_TTL_S);
       logger.info(
@@ -397,6 +411,8 @@ function wordsFor(
 
 /** Subtitles already measured against a file's speech, so each is logged once. */
 const measured = new Set<string>();
+const alreadyMeasured = (link: SyncLink) =>
+  measured.has(`${link.fileKey}|${link.subtitleUrl}`);
 
 /**
  * Logs how `target` lines up with the file's speech and, where the file has
@@ -628,9 +644,10 @@ export async function judgeToFile(
     };
     if (mode === 'off') return none;
     if (mode === 'measure') {
-      void wordCues(text, link)
-        .then((cues) => measureSpeech(link, timed.spans, undefined, cues))
-        .catch(() => null);
+      if (!alreadyMeasured(link))
+        void wordCues(text, link)
+          .then((cues) => measureSpeech(link, timed.spans, undefined, cues))
+          .catch(() => null);
       return none;
     }
     // Speech timing first; words (transcribed now) only where it can't decide.
@@ -666,7 +683,7 @@ export async function judgeToFile(
   const why: PlanNote[] = [];
   const plan = planRetime(reference, timed.spans, why);
   // Only to measure: a file with its own track never needs its speech.
-  if (mode === 'measure')
+  if (mode === 'measure' && !alreadyMeasured(link))
     void wordCues(text, link)
       .then((cues) => measureSpeech(link, timed.spans, plan, cues))
       .catch(() => null);

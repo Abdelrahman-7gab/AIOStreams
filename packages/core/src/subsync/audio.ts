@@ -334,6 +334,8 @@ export async function speechAt(
     const heard = words
       ? transcribe([samples], [s * 1000]).then(([w]) => w)
       : undefined;
+    // Awaited later; if another stretch fails first it is dropped, not unhandled.
+    heard?.catch(() => {});
     return { samples, heard };
   });
   const audio = await Promise.all(reads);
@@ -359,7 +361,10 @@ export async function speechAt(
 /** The file's length, from where its last stretch starts (shares `AT`). */
 export function fileEndOf(stretches: SpeechStretch[]): number {
   const last = stretches.at(-1);
-  return last ? last.startMs / AT[AT.length - 1] : Infinity;
+  // A short file's last stretch starts earlier than `AT` says, ending at its end.
+  return last
+    ? Math.max(last.startMs / AT[AT.length - 1], last.endMs)
+    : Infinity;
 }
 
 /** How a subtitle lines up with the file's speech, for logs. */

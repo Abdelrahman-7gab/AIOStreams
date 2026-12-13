@@ -2,7 +2,6 @@ import {
   brokenSubtitleKey,
   createLogger,
   getDb,
-  forgetBrokenSubtitle,
   rememberBrokenSubtitle,
   sql,
 } from '@aiostreams/core';
@@ -33,8 +32,7 @@ export async function markSubtitleBroken(
           ON CONFLICT(url_hash) DO NOTHING`
     )
     .catch((error) => {
-      // Hidden until restart; forgotten here so the next failure stores it again.
-      forgetBrokenSubtitle(key);
+      // Still hidden until restart; stored again if it fails after one.
       logger.warn(
         { err: error instanceof Error ? error.message : String(error) },
         'could not store a broken subtitle'

@@ -202,11 +202,13 @@ async function subtitleHandler(req: Request, res: Response) {
         );
         return undefined;
       });
-      const left = REQUEST_LIMIT_MS - (Date.now() - startedAt);
-      const done = await withinBudget(
-        work,
-        Math.max(1000, Math.min(RETIME_BUDGET_MS, left))
+      // Too little time left (a translation that finished late): served as
+      // fetched, the retime finishing in the background for the next request.
+      const budget = Math.min(
+        RETIME_BUDGET_MS,
+        REQUEST_LIMIT_MS - (Date.now() - startedAt)
       );
+      const done = budget >= 1000 ? await withinBudget(work, budget) : null;
       // null: still running past the budget; undefined: it failed.
       if (done === null) timedOut = true;
       else if (done) {

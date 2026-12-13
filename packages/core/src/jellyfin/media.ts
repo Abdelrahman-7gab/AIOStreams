@@ -765,7 +765,9 @@ export function buildMediaStreams(
     // Broken for good: left out (its position i still maps to the same URL).
     if (isBrokenSubtitle(sub.url)) return;
     if (isMadeTranslation(sub)) {
-      const key = sub.lang.toLowerCase();
+      // Keyed as translationToMake keys languages, so its pick is the one shown.
+      const key =
+        languageKey(subtitleLanguage(sub.lang).code) ?? sub.lang.toLowerCase();
       if (madeShown.has(key)) return;
       madeShown.add(key);
     }
