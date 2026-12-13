@@ -155,9 +155,9 @@ describe('outcomeTtl', () => {
     assert.equal(outcomeTtl('notice'), 3600);
   });
 
-  it('keeps what a check found for a day', () => {
+  it('keeps what a check found for good', () => {
     for (const outcome of ['retimed', 'in-time', 'unmatched'] as const)
-      assert.equal(outcomeTtl(outcome), 24 * 3600, outcome);
+      assert.equal(outcomeTtl(outcome), 10 * 365 * 24 * 3600, outcome);
   });
 });
 

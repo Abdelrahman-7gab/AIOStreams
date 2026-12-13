@@ -33,10 +33,12 @@ const logger = createLogger('subsync');
 const OFFERED_TTL_S = 6 * 3600;
 const LINK_TTL_S = 24 * 3600;
 /**
- * A file's own track timings and its speech don't change: kept a month, on
- * disk (the SQL cache), so a rewatch or a deploy doesn't read the file again.
+ * What a sync worked out for a file never changes, so it is kept on disk (the
+ * SQL cache) for good: a resume, a rewatch or a deploy finds it done.
  */
-const REFERENCE_TTL_S = 30 * 24 * 3600;
+const FOREVER_S = 10 * 365 * 24 * 3600;
+/** A file's own track timings and its speech. */
+const REFERENCE_TTL_S = FOREVER_S;
 /** A file without usable timings is asked again after this, in case a read failed. */
 const NO_REFERENCE_TTL_S = 3600;
 const FILE_TIMEOUT_MS = 20_000;
@@ -88,9 +90,7 @@ const offered = () =>
     }
   );
 const links = () =>
-  Cache.getInstance<string, SyncLink>('subsync-links', 32 * MB, 'memory', {
-    sizeOf: (l: SyncLink) => textBytes(l.subtitleUrl, l.fileUrl, l.fileKey),
-  });
+  Cache.getInstance<string, SyncLink>('subsync-links', undefined, 'sql');
 const references = () =>
   Cache.getInstance<string, Span[] | 'none'>(
     'subsync-reference',
@@ -100,12 +100,8 @@ const references = () =>
 const synced = () =>
   Cache.getInstance<string, { body: string; contentType: string }>(
     'subsync-body',
-    128 * MB,
-    'memory',
-    {
-      sizeOf: (b: { body: string; contentType: string }) =>
-        textBytes(b.body, b.contentType),
-    }
+    undefined,
+    'sql'
   );
 
 const speeches = () =>
@@ -159,9 +155,7 @@ export async function rememberSubtitles(
 }
 
 const outcomes = () =>
-  Cache.getInstance<string, SyncOutcome>('subsync-outcome', 4 * MB, 'memory', {
-    sizeOf: () => 96,
-  });
+  Cache.getInstance<string, SyncOutcome>('subsync-outcome', undefined, 'sql');
 
 const hash = (text: string) =>
   createHash('sha256').update(text).digest('base64url').slice(0, 32);
@@ -268,7 +262,7 @@ export async function createSyncLink(
   const fileKey = fileKeyOf(file);
   const token = hash(`${subtitleUrl}|${fileKey}`);
   const link = { subtitleUrl, fileUrl: file.url, fileKey };
-  await links().set(token, link, LINK_TTL_S);
+  await links().set(token, link, FOREVER_S);
   return { token, link };
 }
 
@@ -611,7 +605,7 @@ export async function syncedSubtitle(
   await synced().set(
     token,
     { body, contentType: original.contentType },
-    LINK_TTL_S
+    FOREVER_S
   );
   return {
     body: Buffer.from(body, 'latin1'),
@@ -935,7 +929,7 @@ export const quotaSpent = (url: string, now = Date.now()) =>
 export function outcomeTtl(outcome: SyncOutcome): number {
   if (outcome === 'notice') return NOTICE_TTL_S;
   if (outcome === 'unchecked') return NO_REFERENCE_TTL_S;
-  return LINK_TTL_S;
+  return FOREVER_S;
 }
 
 /**
