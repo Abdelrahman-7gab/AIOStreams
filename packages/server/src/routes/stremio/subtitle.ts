@@ -9,6 +9,7 @@ import {
   rememberSubtitles,
   subtitleLanguage,
   findOffered,
+  isBrokenSubtitle,
   referenceFor,
   StremioTransformer,
   subtitleSyncEnabled,
@@ -147,6 +148,10 @@ router.get(
         await (
           await new AIOStreams(req.userData).initialise()
         ).getSubtitles(type, id, extras)
+      );
+      // Ones that came back as an addon's "broken or gone" notice before.
+      answer.subtitles = answer.subtitles.filter(
+        (s) => !s.url || !isBrokenSubtitle(s.url)
       );
       if (subtitleSyncEnabled() && req.userData.uuid)
         await syncLinks(

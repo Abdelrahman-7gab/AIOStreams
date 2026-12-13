@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { createLogger, getSyncLink, syncedSubtitle } from '@aiostreams/core';
+import { markSubtitleBroken } from '../jellyfin/brokenSubtitles.js';
 
 const logger = createLogger('server');
 const router: Router = Router();
@@ -25,6 +26,12 @@ router.get(
     }
     try {
       const answer = await syncedSubtitle(token, link);
+      // Hidden from every list from now on, Stremio's and the TV app's.
+      if (answer.failure === 'permanent')
+        await markSubtitleBroken(
+          link.subtitleUrl,
+          'addon stand-in: broken or removed'
+        );
       res.setHeader('Content-Type', answer.contentType);
       res.setHeader('X-Subtitle-Synced', answer.synced ? 'yes' : 'no');
       res.setHeader(
