@@ -7,7 +7,8 @@
  * - by tag: a Jellyfin profile and item, carried on the links that profile is
  *   given, so one profile's play never times another's subtitles;
  * - by click: the title and the file a Stremio player clicked, which is what
- *   its subtitle links name.
+ *   its subtitle links name;
+ * - by title alone, for a Jellyfin link without its tag.
  * In memory: a restart forgets them, and subtitles are then timed to the
  * version asked for, as before.
  */
@@ -24,6 +25,7 @@ const MAX_ENTRIES = 5000;
 
 const byTag = new Map<string, PlayedFile>();
 const byClick = new Map<string, PlayedFile>();
+const byTitle = new Map<string, PlayedFile>();
 
 /** Decoded, as a link's own segments may be and a route's params are. */
 function decoded(value: string): string {
@@ -59,6 +61,7 @@ export function notePlayed(
 ) {
   if (where.tag) put(byTag, where.tag, file);
   put(byClick, clickKey(where.metadataId, where.clickedFilename), file);
+  put(byTitle, decoded(where.metadataId), file);
 }
 
 /** What the last link opened under this tag served, if recent. */
@@ -78,8 +81,26 @@ export function playedForClick(
   return fresh(byClick.get(clickKey(metadataId, clickedFilename)), now);
 }
 
+/**
+ * What the last link opened for any of these titles served, if recent: for a
+ * link that carries no tag (listed before tags existed, or a player that drops
+ * query strings). Any profile's play counts, the latest winning.
+ */
+export function playedForTitles(
+  metadataIds: Iterable<string>,
+  now = Date.now()
+): PlayedFile | undefined {
+  let latest: PlayedFile | undefined;
+  for (const id of new Set(metadataIds)) {
+    const file = fresh(byTitle.get(decoded(id)), now);
+    if (file && (!latest || file.at > latest.at)) latest = file;
+  }
+  return latest;
+}
+
 /** For tests. */
 export function forgetPlayed() {
   byTag.clear();
   byClick.clear();
+  byTitle.clear();
 }

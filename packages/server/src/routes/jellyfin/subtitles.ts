@@ -16,6 +16,9 @@ import {
   translationInProgress,
   type SubtitleFormat,
   playedFor,
+  playedForTitles,
+  parsePlaybackUrl,
+  type PlayedFile,
   playTagFor,
 } from '@aiostreams/core';
 import { jfOptional, param } from './context.js';
@@ -154,24 +157,29 @@ async function playingFile<T extends PlayingFile & { msid: string }>(
   locItemId: string,
   sources: T[],
   asked: T
-): Promise<PlayingFile> {
+): Promise<{ file: PlayingFile; by: string }> {
   const tag = playTagFor(userId, memoItemId);
+  // The titles this item's own links name, for a link opened without its tag.
+  const titles = sources
+    .map((s) => parsePlaybackUrl(s.url)?.metadataId)
+    .filter((id): id is string => !!id);
+  const fileOf = (played: PlayedFile): PlayingFile => {
+    // A file it can't name: the one asked for, as before.
+    if (!played.filename) return asked;
+    const listed = sources.find((s) => s.filename === played.filename);
+    if (listed) return listed;
+    return played.url ? { url: played.url, filename: played.filename } : asked;
+  };
   const until = Date.now() + (sources.length > 1 ? 3000 : 0);
   for (;;) {
-    const played = playedFor(tag);
-    if (played) {
-      // A file it can't name: the one asked for, as before.
-      if (!played.filename) return asked;
-      const listed = sources.find((s) => s.filename === played.filename);
-      if (listed) return listed;
-      return played.url
-        ? { url: played.url, filename: played.filename }
-        : asked;
-    }
-    // A link this server can't tag (not its own): the version streamed.
+    const mine = playedFor(tag);
+    if (mine) return { file: fileOf(mine), by: 'profile link' };
+    const any = playedForTitles(titles);
+    if (any) return { file: fileOf(any), by: 'episode link' };
+    // A link this server can't read (not its own): the version streamed.
     const streamed = streamedOf(userId, locItemId, sources);
-    if (streamed) return streamed;
-    if (Date.now() >= until) return asked;
+    if (streamed) return { file: streamed, by: 'stream route' };
+    if (Date.now() >= until) return { file: asked, by: 'asked' };
     await new Promise((r) => setTimeout(r, 250));
   }
 }
@@ -203,18 +211,25 @@ async function subtitleHandler(req: Request, res: Response) {
   const to = formatOf(param(req, 'format'));
   // Timed to the file this profile is playing, which a client may not have
   // named here, once its own subtitle can be read.
-  const playing = await playingFile(
+  const { file: playing, by: timedBy } = await playingFile(
     loc.ctx.userId,
     memo.itemId,
     loc.itemId,
     memo.sources,
     source
   );
-  if (playing.filename !== source.filename)
-    logger.info(
-      { asked: source.filename, playing: playing.filename },
-      'subtitle asked for another version than the one playing: timed to the one playing'
-    );
+  // Every request, served from the copy or not: which file, and how it was known.
+  logger.info(
+    {
+      item: memo.videoId,
+      asked: source.filename,
+      playing: playing.filename,
+      by: timedBy,
+    },
+    playing.filename !== source.filename
+      ? 'subtitle asked for another version than the one playing: timed to the one playing'
+      : 'subtitle timed to the version asked for'
+  );
   const sync =
     subtitleSyncEnabled() && playing && (playing.filename || playing.size)
       ? await createSyncLink(track.url, {

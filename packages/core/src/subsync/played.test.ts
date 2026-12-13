@@ -5,6 +5,7 @@ import {
   notePlayed,
   playedFor,
   playedForClick,
+  playedForTitles,
   playTagFor,
 } from './played.js';
 import { withPlayTag, parsePlaybackUrl, constants } from '../index.js';
@@ -51,6 +52,19 @@ describe('played files', () => {
       playedForClick(clicked.metadataId, clicked.filename)?.filename,
       WEB
     );
+  });
+
+  it('gives the latest file served for an episode, for a link without its tag', () => {
+    notePlayed(
+      { metadataId: 'hash%3Aold', clickedFilename: WEB },
+      { filename: WEB, at: Date.now() - 1000 }
+    );
+    notePlayed(
+      { metadataId: 'hash:ep170', clickedFilename: BD },
+      { filename: BD, at: Date.now() }
+    );
+    assert.equal(playedForTitles(['hash:old', 'hash%3Aep170'])?.filename, BD);
+    assert.equal(playedForTitles(['hash:other']), undefined);
   });
 
   it('forgets after 6 hours', () => {
