@@ -116,7 +116,11 @@ const speeches = () =>
 
 /** An English subtitle's lines, timed to its file by its words: what other languages are timed against. */
 const englishTimings = () =>
-  Cache.getInstance<string, Span[]>('subsync-english', undefined, 'sql');
+  Cache.getInstance<string, Span[] | 'none'>(
+    'subsync-english',
+    undefined,
+    'sql'
+  );
 
 /** The subtitles listed for a file, for finding an English one to time others by. */
 const listedSubtitles = () =>
@@ -143,7 +147,8 @@ export async function rememberSubtitles(
   file: OfferedFile,
   list: ListedSubtitle[]
 ): Promise<void> {
-  const usable = list.filter((l) => /^https?:\/\//.test(l.url));
+  // Only English ones are used, so the cap counts only those.
+  const usable = list.filter((l) => l.english && /^https?:\/\//.test(l.url));
   if (!usable.length || !(file.filename || file.size)) return;
   await listedSubtitles().set(
     fileKeyOf(file),
@@ -695,7 +700,7 @@ async function englishFor(
   const kept = await englishTimings()
     .get(link.fileKey)
     .catch(() => undefined);
-  if (kept) return kept;
+  if (kept) return kept === 'none' ? null : kept;
   if (!heard) return null;
   const listed = (await listedSubtitles().get(link.fileKey)) ?? [];
   const tries = listed
@@ -723,6 +728,11 @@ async function englishFor(
       /* the next one */
     }
   }
+  // None timed: not tried again on every request for an hour.
+  if (tries.length)
+    await englishTimings()
+      .set(link.fileKey, 'none', NO_REFERENCE_TTL_S)
+      .catch(() => undefined);
   return null;
 }
 

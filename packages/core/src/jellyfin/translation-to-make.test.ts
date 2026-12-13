@@ -79,6 +79,16 @@ describe('wantsAddedSubtitle', () => {
     assert.equal(wantsAddedSubtitle(record(subs), 'Always', ['ara']), true);
     assert.equal(wantsAddedSubtitle(record(subs), 'Smart', ['ar']), true);
   });
+  it('is false in Smart mode when the audio is already in a wanted language', () => {
+    assert.equal(
+      wantsAddedSubtitle(record(subs), 'Smart', ['ara', 'eng'], 'en'),
+      false
+    );
+    assert.equal(
+      wantsAddedSubtitle(record(subs), 'Always', ['ara', 'eng'], 'en'),
+      true
+    );
+  });
   it('is false when the mode turns no added subtitle on', () => {
     assert.equal(wantsAddedSubtitle(record(subs), 'Default', ['ara']), false);
     assert.equal(wantsAddedSubtitle(record(subs), 'None', ['ara']), false);

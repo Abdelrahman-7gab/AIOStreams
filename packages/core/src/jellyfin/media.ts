@@ -944,10 +944,13 @@ const languageKey = (code: string | undefined) =>
 export function wantsAddedSubtitle(
   record: MediaSourceRecord,
   mode: string,
-  languages: string[]
+  languages: string[],
+  audioLanguage?: string
 ): boolean {
   if (mode !== 'Always' && mode !== 'Smart') return false;
   const wanted = new Set(languages.map(languageKey).filter(Boolean));
+  // Smart turns one on only for audio in a language the user doesn't read.
+  if (mode === 'Smart' && wanted.has(languageKey(audioLanguage))) return false;
   return record.subtitles.some(
     (s) =>
       !isBrokenSubtitle(s.url) &&

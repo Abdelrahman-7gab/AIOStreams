@@ -19,6 +19,7 @@ import {
   translationToMake,
   prepareFile,
   wantsAddedSubtitle,
+  isBrokenSubtitle,
   rememberSubtitles,
   subtitleLanguage,
   subtitleSyncEnabled,
@@ -351,15 +352,18 @@ async function playbackInfo(req: Request, res: Response) {
         subtitleComing: wantsAddedSubtitle(
           record,
           tracks.subtitleMode,
-          tracks.subtitleLanguages
+          tracks.subtitleLanguages,
+          memo.titleMetadata?.originalLanguage
         ),
       }).catch(() => undefined);
       void rememberSubtitles(
         file,
-        record.subtitles.map((s) => ({
-          url: s.url,
-          english: subtitleLanguage(s.lang).code === 'eng',
-        }))
+        record.subtitles
+          .filter((s) => !isBrokenSubtitle(s.url))
+          .map((s) => ({
+            url: s.url,
+            english: subtitleLanguage(s.lang).code === 'eng',
+          }))
       ).catch(() => undefined);
     }
     if (record)
