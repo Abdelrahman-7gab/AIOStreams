@@ -40,7 +40,7 @@ const MAX_CACHED_BYTES = 512 * 1024;
 const RETIME_BUDGET_MS = 10_000;
 /**
  * The whole request stays under the TV app's 20 s subtitle limit: a
- * translation's wait (12 s) leaves the retime what is left of 18 s.
+ * translation's wait (17 s) leaves the retime what is left of 18 s.
  */
 const REQUEST_LIMIT_MS = 18_000;
 
@@ -94,11 +94,13 @@ const TRANSLATION_GIVE_UP_MS = 8 * 60_000;
 /** How long a finished translation is kept for its requests. */
 const TRANSLATION_KEEP_MS = 15 * 60_000;
 /**
- * How long a subtitle request waits for a machine translation. The Android TV
- * app gives up on a subtitle after about 20 s (seen 2026-12-13: it asked again
- * every 20 s and never got the answers sent at 35 s), so then the lines so far.
+ * How long a subtitle request waits for a machine translation: as long as the
+ * Android TV app allows, which gives up on a subtitle after about 20 s (seen
+ * 2026-12-13: it asked again every 20 s and never got the answers sent at
+ * 35 s); past this, the lines so far. SubMaker translating every chunk at once
+ * finished a 1,000-line episode in 10 s.
  */
-const TRANSLATION_WAIT_MS = 12_000;
+const TRANSLATION_WAIT_MS = 17_000;
 const translations = new Map<string, Promise<string | null>>();
 
 /**
