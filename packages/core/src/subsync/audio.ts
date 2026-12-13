@@ -127,7 +127,12 @@ async function speechChances(stretches: Float32Array[]): Promise<number[][]> {
 }
 
 /** Frames' speech chances as spans of speech, `offsetMs` added. */
-export function speechSpans(chances: number[], offsetMs: number): Span[] {
+export function speechSpans(
+  chances: number[],
+  offsetMs: number,
+  on = ON,
+  off = OFF
+): Span[] {
   const spans: Span[] = [];
   let start = -1;
   let quietSince = -1;
@@ -141,16 +146,43 @@ export function speechSpans(chances: number[], offsetMs: number): Span[] {
   };
   chances.forEach((p, f) => {
     if (start < 0) {
-      if (p >= ON) {
+      if (p >= on) {
         start = f;
         quietSince = -1;
       }
-    } else if (p < OFF) {
+    } else if (p < off) {
       if (quietSince < 0) quietSince = f;
       if ((f - quietSince) * FRAME_MS >= MIN_PAUSE_MS) close(quietSince);
     } else quietSince = -1;
   });
   if (start >= 0) close(quietSince >= 0 ? quietSince : chances.length);
+  return spans;
+}
+
+/** Stricter thresholds, for music or shouting heard as one long stretch of talk. */
+const STRICTER = [
+  [0.5, 0.35],
+  [0.7, 0.5],
+  [0.85, 0.7],
+] as const;
+/** Longer than any line: a span like this is noise joined to speech. */
+const RUN_ON_MS = 8000;
+
+const runsOn = (spans: Span[]) =>
+  spans.some((s) => s.endMs - s.startMs > RUN_ON_MS);
+
+/**
+ * A stretch's speech, cut at stricter thresholds while it is a run-on block
+ * (Hell's Kitchen: 1 span of 13 s in 30 s, nothing to align). A cut that
+ * leaves fewer than 2 spans is passed over for the next stricter one.
+ */
+export function stretchSpeech(chances: number[], offsetMs: number): Span[] {
+  let spans = speechSpans(chances, offsetMs);
+  for (const [on, off] of STRICTER) {
+    if (!runsOn(spans)) break;
+    const stricter = speechSpans(chances, offsetMs, on, off);
+    if (stricter.length >= 2) spans = stricter;
+  }
   return spans;
 }
 
@@ -276,7 +308,7 @@ export async function speechAt(
   return starts.map((s, i) => ({
     startMs: s * 1000,
     endMs: s * 1000 + (audio[i].length / RATE) * 1000,
-    speech: speechSpans(chances[i], s * 1000),
+    speech: stretchSpeech(chances[i], s * 1000),
   }));
 }
 
