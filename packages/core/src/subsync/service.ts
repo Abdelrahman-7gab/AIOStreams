@@ -114,6 +114,44 @@ const speeches = () =>
     'sql'
   );
 
+/** An English subtitle's lines, timed to its file by its words: what other languages are timed against. */
+const englishTimings = () =>
+  Cache.getInstance<string, Span[]>('subsync-english', undefined, 'sql');
+
+/** The subtitles listed for a file, for finding an English one to time others by. */
+const listedSubtitles = () =>
+  Cache.getInstance<string, ListedSubtitle[]>(
+    'subsync-listed',
+    8 * MB,
+    'memory',
+    {
+      sizeOf: (list: ListedSubtitle[]) =>
+        list.reduce((sum, l) => sum + textBytes(l.url), 64),
+    }
+  );
+
+export interface ListedSubtitle {
+  url: string;
+  english: boolean;
+}
+const MAX_LISTED = 40;
+/** English subtitles tried by their words for a file that has none timed yet. */
+const MAX_ENGLISH_TRIES = 3;
+
+/** Remembers the subtitles listed for `file`, so one in another language can be timed by an English one. */
+export async function rememberSubtitles(
+  file: OfferedFile,
+  list: ListedSubtitle[]
+): Promise<void> {
+  const usable = list.filter((l) => /^https?:\/\//.test(l.url));
+  if (!usable.length || !(file.filename || file.size)) return;
+  await listedSubtitles().set(
+    fileKeyOf(file),
+    usable.slice(0, MAX_LISTED),
+    LINK_TTL_S
+  );
+}
+
 const outcomes = () =>
   Cache.getInstance<string, SyncOutcome>('subsync-outcome', 4 * MB, 'memory', {
     sizeOf: () => 96,
@@ -624,6 +662,59 @@ async function wordCues(text: string, link: SyncLink) {
   return parseSubtitle(text);
 }
 
+/** `spans` moved as `plan` moves them. */
+export function movedBy(spans: Span[], plan: RetimePlan): Span[] {
+  return spans.map((s, i) => {
+    const delay = plan.delays[i] ?? plan.parts[0].delayMs;
+    return {
+      startMs: s.startMs * plan.ratio + delay,
+      endMs: s.endMs * plan.ratio + delay,
+    };
+  });
+}
+
+/**
+ * An English subtitle of `link`'s file timed by the words heard in it: one
+ * kept from before, else the first listed one its words time.
+ */
+async function englishFor(
+  link: SyncLink,
+  heard: SpeechStretch[] | null
+): Promise<Span[] | null> {
+  const kept = await englishTimings()
+    .get(link.fileKey)
+    .catch(() => undefined);
+  if (kept) return kept;
+  if (!heard) return null;
+  const listed = (await listedSubtitles().get(link.fileKey)) ?? [];
+  const tries = listed
+    .filter(
+      (l) => l.english && l.url !== link.subtitleUrl && checkedAhead(l.url)
+    )
+    .slice(0, MAX_ENGLISH_TRIES);
+  for (const { url } of tries) {
+    try {
+      const text = new TextDecoder().decode((await fetchSubtitle(url)).body);
+      const timed = readTimes(text);
+      if (!timed || timed.spans.length < MIN_LINES) continue;
+      const plan = planFromWords(
+        heard.map((s) => ({ startMs: s.startMs, words: s.words ?? [] })),
+        parseSubtitle(text),
+        fileEndOf(heard)
+      ).plan;
+      if (!plan) continue;
+      const spans = movedBy(timed.spans, plan);
+      await englishTimings()
+        .set(link.fileKey, spans, REFERENCE_TTL_S)
+        .catch(() => undefined);
+      return spans;
+    } catch {
+      /* the next one */
+    }
+  }
+  return null;
+}
+
 /** `text` against the file `link` names: the retimed text, if any, and how it came out. */
 export async function judgeToFile(
   text: string,
@@ -654,7 +745,9 @@ export async function judgeToFile(
     const speech = await speechFor(link);
     if (!speech) return none;
     let plan = planFromSpeech(speech, timed.spans).plan;
-    let by: 'speech' | 'words' | 'nothing' = plan ? 'speech' : 'nothing';
+    let by: 'speech' | 'words' | 'english subtitle' | 'nothing' = plan
+      ? 'speech'
+      : 'nothing';
     if (!plan) {
       const heard = await wordsFor(link, speech);
       if (heard) {
@@ -663,7 +756,19 @@ export async function judgeToFile(
           await wordCues(text, link),
           fileEndOf(heard)
         ).plan;
-        if (plan) by = 'words';
+        if (plan) {
+          by = 'words';
+          await englishTimings()
+            .set(link.fileKey, movedBy(timed.spans, plan), REFERENCE_TTL_S)
+            .catch(() => undefined);
+        }
+      }
+      // Words of another language than the speech: time it by an English
+      // subtitle of the same file that its words did time.
+      if (!plan) {
+        const english = await englishFor(link, heard);
+        plan = english ? planRetime(english, timed.spans) : null;
+        if (plan) by = 'english subtitle';
       }
     }
     logger.info(

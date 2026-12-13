@@ -6,6 +6,8 @@ import {
   checkSubtitles,
   createLogger,
   createSyncLink,
+  rememberSubtitles,
+  subtitleLanguage,
   findOffered,
   referenceFor,
   StremioTransformer,
@@ -83,6 +85,14 @@ async function syncLinks(
     tokens.set(subtitle, token);
     subtitle.url = `${base}${mount}/subsync/${token}.${extensionOf(subtitle.url)}`;
   }
+
+  void rememberSubtitles(
+    file,
+    checks.map((c) => ({
+      url: c.link.subtitleUrl,
+      english: !!c.lang && subtitleLanguage(c.lang).code === 'eng',
+    }))
+  ).catch(() => undefined);
 
   // Players pick the first subtitle in their language, so the ones known to
   // match the file go first, the ones that matched nothing after the rest,

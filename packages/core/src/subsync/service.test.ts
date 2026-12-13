@@ -6,10 +6,13 @@ import {
   limitPerLanguage,
   MAX_CHECKED_PER_LANGUAGE,
   madeOnDemand,
+  movedBy,
   noteNotice,
   outcomeTtl,
   quotaSpent,
 } from './service.js';
+import { planRetime } from './plan.js';
+import type { Span } from './align.js';
 
 describe('quotaSpent', () => {
   const subdl =
@@ -195,15 +198,47 @@ describe('limitPerLanguage', () => {
   });
 
   it('keeps unknown codes apart, trimmed and case-folded', () => {
-    const items = [
-      { lang: 'xx-a' },
-      { lang: ' XX-A ' },
-      { lang: 'xx-b' },
-    ];
+    const items = [{ lang: 'xx-a' }, { lang: ' XX-A ' }, { lang: 'xx-b' }];
     assert.equal(limitPerLanguage(items, 1).length, 2);
   });
 
   it('is five per language for the background checks', () => {
     assert.equal(MAX_CHECKED_PER_LANGUAGE, 5);
+  });
+});
+
+describe('timing another language by an English subtitle', () => {
+  it('moves an Arabic subtitle 34 s late, split differently, back onto the English one', () => {
+    // English, already timed to the file by its words.
+    const english: Span[] = [];
+    let at = 60_000;
+    for (let i = 0; i < 300; i++) {
+      const length = 1200 + ((i * 37) % 9) * 250;
+      english.push({ startMs: at, endMs: at + length });
+      at += length + 300 + ((i * 53) % 7) * 400;
+    }
+    // Arabic: the same speech 34 s late, some lines merged, some dropped.
+    const arabic: Span[] = [];
+    for (let i = 0; i < english.length; i++) {
+      if (i % 11 === 5) continue;
+      const e = english[i];
+      if (i % 7 === 3 && english[i + 1]) {
+        arabic.push({
+          startMs: e.startMs + 34_000,
+          endMs: english[i + 1].endMs + 34_000,
+        });
+        i++;
+      } else
+        arabic.push({ startMs: e.startMs + 34_000, endMs: e.endMs + 34_000 });
+    }
+    const plan = planRetime(english, arabic);
+    assert.ok(plan);
+    assert.equal(plan.ratio, 1);
+    assert.ok(
+      Math.abs(plan.parts[0].delayMs + 34_000) < 200,
+      String(plan.parts[0].delayMs)
+    );
+    const moved = movedBy(arabic, plan);
+    assert.ok(Math.abs(moved[0].startMs - english[0].startMs) < 200);
   });
 });
