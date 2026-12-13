@@ -919,7 +919,8 @@ export function placeholderMediaSource(
 }
 
 /** SubMaker's "Make <language>" entries: a machine translation, made when opened. */
-const isMadeTranslation = (sub: SubtitleTrack) => /^make\s/i.test(sub.lang);
+export const isMadeTranslation = (sub: Pick<SubtitleTrack, 'lang'>) =>
+  /^make\s/i.test(sub.lang);
 
 const languageKey = (code: string | undefined) =>
   code ? (tagLanguage(code) ?? code.toLowerCase()) : undefined;

@@ -6,6 +6,7 @@ import {
   createSyncLink,
   decodeSubtitleBytes,
   externalSubtitleFor,
+  isMadeTranslation,
   readBodyCapped,
   retimeToFile,
   subtitleExtensionOf,
@@ -87,7 +88,7 @@ const TRANSLATION_GIVE_UP_MS = 8 * 60_000;
 /** How long a finished translation is kept for its requests. */
 const TRANSLATION_KEEP_MS = 15 * 60_000;
 /**
- * How long a subtitle request waits for a translation started on play. Under
+ * How long a subtitle request waits for a machine translation. Under
  * the app's players' own limits: mpv's 60 s, ExoPlayer has none.
  */
 const TRANSLATION_WAIT_MS = 45_000;
@@ -154,6 +155,8 @@ async function subtitleHandler(req: Request, res: Response) {
   let converted = await bodyCache.get(key).catch(() => undefined);
   let cacheable = true;
   if (!converted) {
+    // Picked by hand too: waiting beats SubMaker's "reload later" stand-in.
+    if (isMadeTranslation(track)) startTranslation(track.url, track.lang);
     const started = translations.get(track.url);
     const made = started
       ? await withinBudget(started, TRANSLATION_WAIT_MS)

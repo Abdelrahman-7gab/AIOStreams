@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { translationToMake } from './media.js';
+import { isMadeTranslation, translationToMake } from './media.js';
 import type { MediaSourceRecord, SubtitleTrack } from './types.js';
 
 const track = (lang: string, n: number): SubtitleTrack => ({
@@ -38,5 +38,13 @@ describe('translationToMake', () => {
   it('skips a wanted language nothing can make', () => {
     const subs = [track('Make Arabic', 1)];
     assert.equal(translationToMake(record(subs), ['fre', 'ara']), subs[0]);
+  });
+});
+
+describe('isMadeTranslation', () => {
+  it("tells SubMaker's Make entries from real subtitles", () => {
+    assert.equal(isMadeTranslation({ lang: 'Make Arabic' }), true);
+    assert.equal(isMadeTranslation({ lang: 'ara' }), false);
+    assert.equal(isMadeTranslation({ lang: 'Arabic' }), false);
   });
 });
