@@ -31,7 +31,11 @@ const logger = createLogger('subsync');
 
 const OFFERED_TTL_S = 6 * 3600;
 const LINK_TTL_S = 24 * 3600;
-const REFERENCE_TTL_S = 24 * 3600;
+/**
+ * A file's own track timings and its speech don't change: kept a month, on
+ * disk (the SQL cache), so a rewatch or a deploy doesn't read the file again.
+ */
+const REFERENCE_TTL_S = 30 * 24 * 3600;
 /** A file without usable timings is asked again after this, in case a read failed. */
 const NO_REFERENCE_TTL_S = 3600;
 const FILE_TIMEOUT_MS = 20_000;
@@ -89,13 +93,8 @@ const links = () =>
 const references = () =>
   Cache.getInstance<string, Span[] | 'none'>(
     'subsync-reference',
-    32 * MB,
-    'memory',
-    {
-      // A span is an object of two numbers, about 48 bytes.
-      sizeOf: (spans: Span[] | 'none') =>
-        spans === 'none' ? 64 : spans.length * 48 + 64,
-    }
+    undefined,
+    'sql'
   );
 const synced = () =>
   Cache.getInstance<string, { body: string; contentType: string }>(
@@ -111,18 +110,8 @@ const synced = () =>
 const speeches = () =>
   Cache.getInstance<string, SpeechStretch[] | 'none'>(
     'subsync-speech',
-    16 * MB,
-    'memory',
-    {
-      sizeOf: (s: SpeechStretch[] | 'none') =>
-        s === 'none'
-          ? 64
-          : s.reduce(
-              (sum, x) =>
-                sum + x.speech.length * 48 + (x.words?.length ?? 0) * 64 + 96,
-              64
-            ),
-    }
+    undefined,
+    'sql'
   );
 
 const outcomes = () =>
@@ -278,7 +267,7 @@ export function referenceFor(link: SyncLink): Promise<Span[] | null> {
   return load;
 }
 
-const SPEECH_TTL_S = 24 * 3600;
+const SPEECH_TTL_S = REFERENCE_TTL_S;
 const SPEECH_TIMEOUT_MS = 90_000;
 /** Files read for their speech at once; more wait for a later request. */
 const MAX_SPEECH_READS = 2;
