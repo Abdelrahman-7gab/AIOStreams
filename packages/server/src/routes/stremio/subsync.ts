@@ -5,6 +5,7 @@ import {
   getSyncLink,
   parsePlaybackUrl,
   playedForClick,
+  settled,
   syncedSubtitle,
   type SyncLink,
 } from '@aiostreams/core';
@@ -12,6 +13,9 @@ import { markSubtitleBroken } from '../jellyfin/brokenSubtitles.js';
 
 const logger = createLogger('server');
 const router: Router = Router();
+
+/** How long a subtitle waits for its file's link to finish loading. */
+const LOADING_WAIT_MS = 8_000;
 
 interface SubsyncParams {
   token: string;
@@ -28,7 +32,13 @@ async function linkForPlayed(
 ): Promise<{ token: string; link: SyncLink }> {
   const clicked = parsePlaybackUrl(link.fileUrl);
   if (!clicked) return { token, link };
-  const played = playedForClick(clicked.metadataId, clicked.filename);
+  const seen = playedForClick(clicked.metadataId, clicked.filename);
+  // Its link still loading: what it serves decides, if it says in time.
+  const played = seen
+    ? await settled(seen, Date.now() + LOADING_WAIT_MS, () =>
+        playedForClick(clicked.metadataId, clicked.filename)
+      )
+    : undefined;
   if (!played?.url || !played.filename || played.filename === clicked.filename)
     return { token, link };
   const made = await createSyncLink(link.subtitleUrl, {

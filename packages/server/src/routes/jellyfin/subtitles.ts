@@ -17,6 +17,7 @@ import {
   type SubtitleFormat,
   playedFor,
   playedForTitles,
+  settled,
   parsePlaybackUrl,
   type PlayedFile,
   playTagFor,
@@ -144,19 +145,24 @@ interface PlayingFile {
   size?: number;
 }
 
+/** How long a subtitle waits, from its request, for a link still loading: the TV app gives up near 20 s, and retiming takes a few. */
+const LOADING_WAIT_MS = 12_000;
+
 /**
  * The file this profile plays: what the last link it opened for this item
  * served, failover included. A client's subtitle request names a version, but
  * not reliably the one it plays (the Origin app names the last one it listed),
  * and its playback reports are no better. Waits up to 3 s for that link when
- * the item has several versions, as a subtitle can be asked for first.
+ * the item has several versions, as a subtitle can be asked for first; and for
+ * a link still loading, until it says what it served (else the file clicked).
  */
 async function playingFile<T extends PlayingFile & { msid: string }>(
   userId: string,
   memoItemId: string,
   locItemId: string,
   sources: T[],
-  asked: T
+  asked: T,
+  startedAt: number
 ): Promise<{ file: PlayingFile; by: string }> {
   const tag = playTagFor(userId, memoItemId);
   // The titles this item's own links name, for a link opened without its tag.
@@ -170,12 +176,26 @@ async function playingFile<T extends PlayingFile & { msid: string }>(
     if (listed) return listed;
     return played.url ? { url: played.url, filename: played.filename } : asked;
   };
+  const found = async (
+    played: PlayedFile,
+    again: () => PlayedFile | undefined,
+    by: string
+  ) => {
+    if (!played.loading) return { file: fileOf(played), by };
+    const now = await settled(played, startedAt + LOADING_WAIT_MS, again);
+    return {
+      file: fileOf(now),
+      by: now.loading
+        ? `${by}, still loading: the file clicked`
+        : `${by}, after it loaded`,
+    };
+  };
   const until = Date.now() + (sources.length > 1 ? 3000 : 0);
   for (;;) {
     const mine = playedFor(tag);
-    if (mine) return { file: fileOf(mine), by: 'profile link' };
+    if (mine) return found(mine, () => playedFor(tag), 'profile link');
     const any = playedForTitles(titles);
-    if (any) return { file: fileOf(any), by: 'episode link' };
+    if (any) return found(any, () => playedForTitles(titles), 'episode link');
     // A link this server can't read (not its own): the version streamed.
     const streamed = streamedOf(userId, locItemId, sources);
     if (streamed) return { file: streamed, by: 'stream route' };
@@ -216,15 +236,18 @@ async function subtitleHandler(req: Request, res: Response) {
     memo.itemId,
     loc.itemId,
     memo.sources,
-    source
+    source,
+    startedAt
   );
   // Every request, served from the copy or not: which file, and how it was known.
   logger.info(
     {
       item: memo.videoId,
       asked: source.filename,
+      askedMsid: msid,
       playing: playing.filename,
       by: timedBy,
+      waitedMs: Date.now() - startedAt,
     },
     playing.filename !== source.filename
       ? 'subtitle asked for another version than the one playing: timed to the one playing'

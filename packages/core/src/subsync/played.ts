@@ -3,7 +3,11 @@
  * plays is not always the version it was listed, nor the one it names when it
  * asks for subtitles, so subtitles are timed to this.
  *
- * Kept two ways, both written when a playback link is opened:
+ * Written the moment a playback link is opened, as the file clicked and still
+ * loading, then replaced by the file it served once it has: the latest open
+ * wins, so a version switched away from while it loads no longer counts.
+ *
+ * Kept three ways:
  * - by tag: a Jellyfin profile and item, carried on the links that profile is
  *   given, so one profile's play never times another's subtitles;
  * - by click: the title and the file a Stremio player clicked, which is what
@@ -18,6 +22,16 @@ export interface PlayedFile {
   filename?: string;
   /** When the link was opened. */
   at: number;
+  /** While the link is still loading: settles once it has, or has failed. */
+  loading?: Promise<void>;
+}
+
+/** A link being opened: says what it served once it has loaded. */
+export interface Opening {
+  /** The entry before this open, under its click. */
+  previous?: PlayedFile;
+  /** What it served; nothing when it failed (then the clicked file stays). Only the first call counts. */
+  done(file?: Omit<PlayedFile, 'at' | 'loading'>): void;
 }
 
 const PLAYED_MS = 6 * 3600_000;
@@ -55,13 +69,73 @@ export function playTagFor(userId: string, itemId: string): string {
   return `${userId}.${itemId}`;
 }
 
-export function notePlayed(
-  where: { tag?: string; metadataId: string; clickedFilename: string },
-  file: PlayedFile
-) {
-  if (where.tag) put(byTag, where.tag, file);
-  put(byClick, clickKey(where.metadataId, where.clickedFilename), file);
-  put(byTitle, decoded(where.metadataId), file);
+interface Where {
+  tag?: string;
+  metadataId: string;
+  clickedFilename: string;
+}
+
+function keysOf(where: Where): [Map<string, PlayedFile>, string][] {
+  const keys: [Map<string, PlayedFile>, string][] = [
+    [byClick, clickKey(where.metadataId, where.clickedFilename)],
+    [byTitle, decoded(where.metadataId)],
+  ];
+  if (where.tag) keys.push([byTag, where.tag]);
+  return keys;
+}
+
+/**
+ * A playback link opened: recorded at once as the clicked file, still loading,
+ * so a subtitle asked for meanwhile waits for it rather than guessing.
+ */
+export function noteOpening(where: Where, now = Date.now()): Opening {
+  const keys = keysOf(where);
+  const previous = byClick.get(keys[0][1]);
+  let settle!: () => void;
+  const entry: PlayedFile = {
+    filename: decoded(where.clickedFilename),
+    at: now,
+    loading: new Promise<void>((r) => (settle = r)),
+  };
+  for (const [map, key] of keys) put(map, key, entry);
+  let finished = false;
+  return {
+    previous,
+    done(file) {
+      if (finished) return;
+      finished = true;
+      const served: PlayedFile = file
+        ? { ...file, at: entry.at }
+        : { filename: entry.filename, at: entry.at };
+      // Only where no later open has replaced it.
+      for (const [map, key] of keys)
+        if (map.get(key) === entry) map.set(key, served);
+      settle();
+    },
+  };
+}
+
+/**
+ * Waits, up to the deadline, for a link still loading to say what it served.
+ * Returns the entry as it then stands under the same lookup.
+ */
+export async function settled(
+  file: PlayedFile,
+  untilMs: number,
+  again: () => PlayedFile | undefined
+): Promise<PlayedFile> {
+  if (!file.loading) return file;
+  const left = untilMs - Date.now();
+  if (left > 0)
+    await Promise.race([
+      file.loading,
+      new Promise<void>((r) => setTimeout(r, left).unref?.()),
+    ]);
+  return again() ?? file;
+}
+
+export function notePlayed(where: Where, file: PlayedFile) {
+  for (const [map, key] of keysOf(where)) put(map, key, file);
 }
 
 /** What the last link opened under this tag served, if recent. */

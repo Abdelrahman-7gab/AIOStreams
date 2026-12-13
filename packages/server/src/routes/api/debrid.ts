@@ -20,8 +20,8 @@ import {
   type PlayChainItem,
   type PlaybackTarget,
   maskSensitiveInfo,
-  notePlayed,
-  playedForClick,
+  noteOpening,
+  type Opening,
   type PlayedFile,
   onPlay,
   FeatureControl,
@@ -64,6 +64,7 @@ router.get(
     '/playback/:encryptedStoreAuth/:fileInfo/:metadataId/:filename',
   ],
   async (req: Request<PlaybackParams>, res: Response, next: NextFunction) => {
+    let opening: Opening | undefined;
     try {
       const {
         encryptedStoreAuth,
@@ -101,6 +102,32 @@ router.get(
           { clickedType, hasFallbackKey: !!fallbackKey },
           'clicked item has no failover chain reference'
         );
+      }
+
+      // Recorded at once, still loading: a subtitle asked for meanwhile waits
+      // for it, and a later open (a version switch) replaces it. Not this
+      // server reading the file itself.
+      const tagParam = req.query[constants.PLAY_TAG_MARKER];
+      const tag =
+        typeof tagParam === 'string' && tagParam ? tagParam : undefined;
+      const openedAt = Date.now();
+      let openLogged = false;
+      if (!req.query[constants.SUBSYNC_READ_MARKER]) {
+        opening = noteOpening({ tag, metadataId, clickedFilename: filename });
+        const prev = opening.previous;
+        // Once per play: a player may open its link several times.
+        openLogged =
+          !prev || prev.filename !== filename || openedAt - prev.at > 60_000;
+        if (openLogged)
+          logger.info(
+            {
+              clicked: filename,
+              jellyfin: !!tag,
+              failover: hasFailover,
+              chainKnown: !!decodedFbk,
+            },
+            'a playback link was opened'
+          );
       }
 
       const clientIp = req.userIp;
@@ -316,19 +343,19 @@ router.get(
       res.redirect(307, result.url);
 
       // What this link served, unless it is this server reading it itself.
-      if (!req.query[constants.SUBSYNC_READ_MARKER]) {
-        const tag = req.query[constants.PLAY_TAG_MARKER];
+      if (opening) {
         const file = result.servedFile;
-        const served = file ?? {};
-        const before = playedForClick(metadataId, filename);
-        notePlayed(
-          {
-            tag: typeof tag === 'string' && tag ? tag : undefined,
-            metadataId,
-            clickedFilename: filename,
-          },
-          { ...served, at: Date.now() }
-        );
+        const before = opening.previous;
+        opening.done(file ?? { filename });
+        if (openLogged)
+          logger.info(
+            {
+              clicked: filename,
+              served: file?.filename ?? filename,
+              ms: Date.now() - openedAt,
+            },
+            'a playback link loaded'
+          );
         // Once per change: a player opens its link many times in one play.
         if (file?.filename !== filename && before?.filename !== file?.filename)
           logger.info(
@@ -368,6 +395,9 @@ router.get(
           )
         );
       }
+    } finally {
+      // Failed or still downloading: the clicked file stays, no longer loading.
+      opening?.done();
     }
   }
 );

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   forgetPlayed,
   notePlayed,
+  noteOpening,
+  settled,
   playedFor,
   playedForClick,
   playedForTitles,
@@ -28,6 +30,62 @@ describe('played files', () => {
       { filename: BD, at: Date.now() }
     );
     assert.equal(playedFor(tag)?.filename, BD);
+  });
+
+  it('records a link at once, still loading, then what it served', async () => {
+    const tag = playTagFor('user1', 'ep169');
+    const where = { tag, metadataId: 'tt7441658:1:169', clickedFilename: BD };
+    const opening = noteOpening(where);
+    const loading = playedFor(tag)!;
+    assert.equal(loading.filename, BD);
+    assert.ok(loading.loading);
+    setTimeout(() => opening.done({ filename: WEB, url: 'u' }), 20);
+    const after = await settled(loading, Date.now() + 2000, () =>
+      playedFor(tag)
+    );
+    assert.equal(after.filename, WEB);
+    assert.equal(after.loading, undefined);
+  });
+
+  it('lets a later open win over one still loading', async () => {
+    const tag = playTagFor('user1', 'ep169');
+    const stuck = noteOpening({
+      tag,
+      metadataId: 'tt7441658:1:169',
+      clickedFilename: BD,
+    });
+    const switched = noteOpening({
+      tag,
+      metadataId: 'tt7441658:1:169',
+      clickedFilename: WEB,
+    });
+    switched.done({ filename: WEB });
+    // The first one loading late changes nothing.
+    stuck.done({ filename: BD });
+    assert.equal(playedFor(tag)?.filename, WEB);
+  });
+
+  it('gives the clicked file when a link is still loading at the deadline', async () => {
+    const tag = playTagFor('user1', 'ep169');
+    noteOpening({ tag, metadataId: 'tt7441658:1:169', clickedFilename: BD });
+    const now = await settled(playedFor(tag)!, Date.now() + 50, () =>
+      playedFor(tag)
+    );
+    assert.equal(now.filename, BD);
+    assert.ok(now.loading);
+  });
+
+  it('keeps the clicked file, no longer loading, when a link fails', () => {
+    const tag = playTagFor('user1', 'ep169');
+    const opening = noteOpening({
+      tag,
+      metadataId: 'tt7441658:1:169',
+      clickedFilename: BD,
+    });
+    opening.done();
+    opening.done({ filename: WEB });
+    assert.equal(playedFor(tag)?.filename, BD);
+    assert.equal(playedFor(tag)?.loading, undefined);
   });
 
   it('keeps profiles apart', () => {
