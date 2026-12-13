@@ -1,6 +1,7 @@
-import { describe, it } from 'node:test';
+import { describe, it, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  fileEndOf,
   planFromSpeech,
   speechSpans,
   stretchSpeech,
@@ -133,4 +134,16 @@ describe('stretchSpeech', () => {
     ];
     assert.deepEqual(stretchSpeech(clean, 0), speechSpans(clean, 0));
   });
+});
+
+test('fileEndOf: a short file ends where its last stretch ends', () => {
+  // 100 s file: the last 20 s stretch starts at 80 s, not 90 s.
+  const s = (startMs: number) => ({
+    startMs,
+    endMs: startMs + 20_000,
+    speech: [],
+  });
+  assert.equal(fileEndOf([s(0), s(80_000)]), 100_000);
+  // Long file: the last stretch starts at 90%.
+  assert.equal(fileEndOf([s(0), s(2_700_000)]), 3_000_000);
 });
