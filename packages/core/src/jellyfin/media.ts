@@ -1,7 +1,7 @@
 import type { MediaTrack, ParsedFile, ParsedStream } from '../db/schemas.js';
 import { constants, getSimpleTextHash, hasTrackLists } from '../utils/index.js';
 import type { TitleMetadata } from '../debrid/base.js';
-import { withPlayPath } from '../debrid/utils.js';
+import { withPlayPath, withPlayTag } from '../debrid/utils.js';
 import { unwrapProxyUrl } from '../proxy/token.js';
 import { applyMediaInfo } from '../media-info/apply.js';
 import { mediaInfoIdentity, storedMediaInfoFor } from '../media-info/lookup.js';
@@ -714,6 +714,8 @@ export interface MediaSourceBuildOptions {
   originalLanguage?: string;
   /** Only these top-level fields, lowercased; every field when absent. */
   fields?: ReadonlySet<string>;
+  /** The profile and item, carried on the link so opening it records the play. */
+  playTag?: string;
 }
 
 function onlyFields<T extends object>(
@@ -852,7 +854,7 @@ export function buildMediaSource(
   const source: JellyfinMediaSource = {
     Protocol: opts.protocol ?? 'Http',
     Id: opts.id,
-    Path: record.url,
+    Path: withPlayTag(record.url, opts.playTag),
     Type: 'Default',
     Container: record.container,
     Size: record.size,

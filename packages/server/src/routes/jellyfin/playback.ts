@@ -33,6 +33,8 @@ import {
   type MemoPointer,
   type PlaybackMemo,
   type PlaySupport,
+  playTagFor,
+  withPlayTag,
 } from '@aiostreams/core';
 import {
   bodyField,
@@ -444,9 +446,12 @@ async function streamHandler(req: Request, res: Response) {
   }
   if (!source.notice) noteStreamed(loc.ctx.userId, loc.itemId, source.msid);
   res.setHeader('Cache-Control', 'no-store');
+  // Tagged, so the playback route records what this profile actually plays.
   res.redirect(
     302,
-    source.notice ? nothingToPlayPath(req, loc.ctx) : source.url
+    source.notice
+      ? nothingToPlayPath(req, loc.ctx)
+      : withPlayTag(source.url, playTagFor(loc.ctx.userId, memo!.itemId))
   );
 }
 

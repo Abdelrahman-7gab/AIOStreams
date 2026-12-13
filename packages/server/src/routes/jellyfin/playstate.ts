@@ -1,5 +1,4 @@
 import { Router, type Request } from 'express';
-import { noteStreamed } from './streamedVersion.js';
 import {
   channelOf,
   checkInWatchSession,
@@ -21,6 +20,7 @@ import {
   type WatchEvent,
   type WatchProgressEvent,
   type WatchSnapshot,
+  createLogger,
 } from '@aiostreams/core';
 import {
   bodyField,
@@ -194,6 +194,21 @@ function tracksOf(req: Request): PlayingTracks {
 
 const LATE_TICK_MS = 30_000;
 
+const reportLogger = createLogger('jellyfin');
+const reported = new Map<string, string>();
+
+/** Logs the version a playback report names, when it changes for a profile's item. */
+function noteReported(userId: string, rawId: string, msid: string) {
+  const key = `${userId}|${rawId.replace(/-/g, '').toLowerCase()}`;
+  if (reported.get(key) === msid) return;
+  if (reported.size > 5000) reported.clear();
+  reported.set(key, msid);
+  reportLogger.info(
+    { item: rawId, reported: msid },
+    'playback report names a version'
+  );
+}
+
 async function record(
   ctx: JellyfinRequestContext,
   rawId: string,
@@ -215,11 +230,11 @@ async function record(
   const d = programme ? channelOf(found) : found;
   if (!d || (d.k !== 'movie' && d.k !== 'episode')) return;
   const itemId = programme ? encodeItemId(d) : rawId;
-  // Which version plays: a client that plays a version's own link (the
-  // Origin app) says so only here, so its subtitles are timed to it.
+  // The version a report names is not trusted for subtitles: the Origin app
+  // names the last one it listed. Opening a version's link is what counts;
+  // the report is only logged, once per change, to compare against it.
   const msid = opts.mediaSourceId ?? opts.tracks?.mediaSourceId;
-  if (type !== 'stop' && msid && msid !== rawId.replace(/-/g, '').toLowerCase())
-    noteStreamed(ctx.userId, rawId.replace(/-/g, '').toLowerCase(), msid);
+  if (type !== 'stop' && msid) noteReported(ctx.userId, rawId, msid);
   const { tracks } = opts;
   if (programme || (await playingLive(ctx, d, itemId, opts.mediaSourceId))) {
     // The session still tracks what is on; only the history is skipped.

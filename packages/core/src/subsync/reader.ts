@@ -1,4 +1,9 @@
-import { appConfig, makeRequest, readBodyUpTo } from '../utils/index.js';
+import {
+  appConfig,
+  constants,
+  makeRequest,
+  readBodyUpTo,
+} from '../utils/index.js';
 import { ReadError, type ByteReader } from './byte-reader.js';
 
 /** The most one read asks for; `readAll` asks again for the rest. */
@@ -15,7 +20,15 @@ export function selfRouted(url: string): string {
   const own =
     appConfig.bootstrap.internalUrl?.replace(/\/+$/, '') ||
     `http://127.0.0.1:${appConfig.bootstrap.port}`;
-  return own + url.slice(base.length);
+  const routed = own + url.slice(base.length);
+  // Our own read is not a play: the playback route records none for it.
+  try {
+    const u = new URL(routed);
+    u.searchParams.set(constants.SUBSYNC_READ_MARKER, '1');
+    return u.toString();
+  } catch {
+    return routed;
+  }
 }
 
 /**

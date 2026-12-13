@@ -20,6 +20,9 @@ import {
   type PlayChainItem,
   type PlaybackTarget,
   maskSensitiveInfo,
+  notePlayed,
+  playedForClick,
+  type PlayedFile,
   onPlay,
   FeatureControl,
   testQbittorrent,
@@ -172,26 +175,43 @@ router.get(
             : Promise.reject(new Error('unparseable fallback url'));
         };
 
+      // Served URL -> the file it is, so subtitles are timed to what plays.
+      const servedFile = new Map<string, Omit<PlayedFile, 'at'>>();
+      const noting =
+        (
+          resolve: FailoverAttempt['resolve'],
+          file: Omit<PlayedFile, 'at'>
+        ): FailoverAttempt['resolve'] =>
+        async (signal) => {
+          const url = await resolve(signal);
+          if (url) servedFile.set(url, file);
+          return url;
+        };
+
       const attempts: FailoverAttempt[] = [
         {
           label: chain?.clicked
             ? describeChainItem(chain.clicked, 'clicked')
             : describeChainItem({ type: clickedType, filename }, 'clicked'),
           rank: 0,
-          resolve: (signal) =>
-            resolveOwned(
-              { encryptedStoreAuth, fileInfoRaw, metadataId, filename },
-              chain?.clickedProxied,
-              signal
-            ),
+          resolve: noting(
+            (signal) =>
+              resolveOwned(
+                { encryptedStoreAuth, fileInfoRaw, metadataId, filename },
+                chain?.clickedProxied,
+                signal
+              ),
+            { filename }
+          ),
         },
-        ...fallbacks.map(
-          (f): FailoverAttempt => ({
-            label: describeChainItem(f),
-            rank: f.rank,
-            resolve: resolveTarget(f),
-          })
-        ),
+        ...fallbacks.map((f): FailoverAttempt => ({
+          label: describeChainItem(f),
+          rank: f.rank,
+          resolve: noting(resolveTarget(f), {
+            filename: f.filename,
+            url: f.url,
+          }),
+        })),
       ];
 
       const runCfg = {
@@ -226,7 +246,14 @@ router.get(
         );
       }
 
-      const run = () => runPlayChain(attempts, runCfg);
+      // The served file rides on the result: requests sharing one run get it too.
+      const run = async () => {
+        const out = await runPlayChain(attempts, runCfg);
+        return {
+          ...out,
+          servedFile: out.url ? servedFile.get(out.url) : undefined,
+        };
+      };
 
       // Share one running chain across concurrent requests for the same click.
       const result = hasFailover
@@ -287,6 +314,32 @@ router.get(
 
       res.setHeader('Cache-Control', 'no-store');
       res.redirect(307, result.url);
+
+      // What this link served, unless it is this server reading it itself.
+      if (!req.query[constants.SUBSYNC_READ_MARKER]) {
+        const tag = req.query[constants.PLAY_TAG_MARKER];
+        const file = result.servedFile;
+        const served = file ?? {};
+        const before = playedForClick(metadataId, filename);
+        notePlayed(
+          {
+            tag: typeof tag === 'string' && tag ? tag : undefined,
+            metadataId,
+            clickedFilename: filename,
+          },
+          { ...served, at: Date.now() }
+        );
+        // Once per change: a player opens its link many times in one play.
+        if (file?.filename !== filename && before?.filename !== file?.filename)
+          logger.info(
+            {
+              clicked: filename,
+              served: file?.filename ?? 'unknown',
+              jellyfin: !!tag,
+            },
+            'a playback link served another file than it was listed for: subtitles are timed to it'
+          );
+      }
 
       const played = resolvedFrom.get(result.url);
       if (played) {

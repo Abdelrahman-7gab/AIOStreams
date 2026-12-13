@@ -1159,6 +1159,24 @@ export function withPlayPath(
   }
 }
 
+/** Our playback and proxy URLs carry the Jellyfin profile and item they were listed for. */
+export function withPlayTag(url: string, tag: string | undefined): string {
+  if (
+    !tag ||
+    (!url.includes(PLAYBACK_PATH_PREFIX) &&
+      !url.includes(constants.BUILTIN_PROXY_PATH_PREFIX))
+  ) {
+    return url;
+  }
+  try {
+    const u = new URL(url);
+    u.searchParams.set(constants.PLAY_TAG_MARKER, tag);
+    return u.toString();
+  } catch {
+    return url;
+  }
+}
+
 /** The NZB hash in an owned usenet playback URL, when its file info is inline. */
 export function playbackNzbHash(url: string): string | undefined {
   const target = parsePlaybackUrl(url);

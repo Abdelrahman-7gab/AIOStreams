@@ -15,6 +15,8 @@ import {
   subtitleSyncEnabled,
   translationInProgress,
   type SubtitleFormat,
+  playedFor,
+  playTagFor,
 } from '@aiostreams/core';
 import { jfOptional, param } from './context.js';
 import { ensureMemo, locate, pickSource } from './playback.js';
@@ -133,20 +135,43 @@ export function startTranslation(url: string, lang: string): void {
   });
 }
 
+interface PlayingFile {
+  url: string;
+  filename?: string;
+  size?: number;
+}
+
 /**
- * The version this profile plays, waiting up to 3 s for the first word of it
- * when the item has several: a client asking for its subtitle right at the
- * start may not have said yet which one it plays.
+ * The file this profile plays: what the last link it opened for this item
+ * served, failover included. A client's subtitle request names a version, but
+ * not reliably the one it plays (the Origin app names the last one it listed),
+ * and its playback reports are no better. Waits up to 3 s for that link when
+ * the item has several versions, as a subtitle can be asked for first.
  */
-async function playingVersion<T extends { msid: string }>(
+async function playingFile<T extends PlayingFile & { msid: string }>(
   userId: string,
-  itemId: string,
-  sources: T[]
-): Promise<T | undefined> {
+  memoItemId: string,
+  locItemId: string,
+  sources: T[],
+  asked: T
+): Promise<PlayingFile> {
+  const tag = playTagFor(userId, memoItemId);
   const until = Date.now() + (sources.length > 1 ? 3000 : 0);
   for (;;) {
-    const found = streamedOf(userId, itemId, sources);
-    if (found || Date.now() >= until) return found;
+    const played = playedFor(tag);
+    if (played) {
+      // A file it can't name: the one asked for, as before.
+      if (!played.filename) return asked;
+      const listed = sources.find((s) => s.filename === played.filename);
+      if (listed) return listed;
+      return played.url
+        ? { url: played.url, filename: played.filename }
+        : asked;
+    }
+    // A link this server can't tag (not its own): the version streamed.
+    const streamed = streamedOf(userId, locItemId, sources);
+    if (streamed) return streamed;
+    if (Date.now() >= until) return asked;
     await new Promise((r) => setTimeout(r, 250));
   }
 }
@@ -171,16 +196,21 @@ async function subtitleHandler(req: Request, res: Response) {
   const track = source
     ? externalSubtitleFor(source, Number(param(req, 'index')))
     : undefined;
-  if (!track) {
+  if (!source || !track) {
     res.status(404).end();
     return;
   }
   const to = formatOf(param(req, 'format'));
-  // Timed to the file this user is streaming, which a client may not have
+  // Timed to the file this profile is playing, which a client may not have
   // named here, once its own subtitle can be read.
-  const playing =
-    (await playingVersion(loc.ctx.userId, loc.itemId, memo.sources)) ?? source;
-  if (playing && source && playing.msid !== source.msid)
+  const playing = await playingFile(
+    loc.ctx.userId,
+    memo.itemId,
+    loc.itemId,
+    memo.sources,
+    source
+  );
+  if (playing.filename !== source.filename)
     logger.info(
       { asked: source.filename, playing: playing.filename },
       'subtitle asked for another version than the one playing: timed to the one playing'
@@ -281,10 +311,9 @@ async function subtitleHandler(req: Request, res: Response) {
     }
   }
   res.setHeader('Content-Type', converted.contentType);
-  res.setHeader(
-    'Cache-Control',
-    cacheable ? 'public, max-age=3600' : 'no-store'
-  );
+  // Not kept by the player: the same address is timed to whichever file plays,
+  // which a switch of version changes. This server keeps a copy per file.
+  res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.send(converted.body);
 }

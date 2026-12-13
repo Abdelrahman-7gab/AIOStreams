@@ -221,6 +221,10 @@ export const DEFAULT_FAILOVER_PREFERRED_GRACE_MS = 2000;
 export const INTERNAL_PROXY_MARKER = 'from_proxy';
 /** Query marker naming the client path a play came from (`jellyfin`). */
 export const PLAY_PATH_MARKER = 'via';
+/** Query marker carrying a Jellyfin profile and item, so a play learns whose it is. */
+export const PLAY_TAG_MARKER = 'jfp';
+/** Query marker on this server's own reads of a playback link (subtitle sync). */
+export const SUBSYNC_READ_MARKER = 'subsync_read';
 
 /**
  * Path prefix of an AIOStreams builtin-proxy URL.

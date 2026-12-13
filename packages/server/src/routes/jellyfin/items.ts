@@ -86,6 +86,7 @@ import {
   type SeasonGroup,
   type TrackPreferences,
   type UserItemDataDto,
+  playTagFor,
 } from '@aiostreams/core';
 import { stremioStreamRateLimiter } from '../../middlewares/ratelimit.js';
 import { storedPreferences } from './preferences.js';
@@ -1018,6 +1019,7 @@ export function mediaSourcesFrom(
       ),
       originalLanguage: memo.titleMetadata?.originalLanguage,
       fields: opts.fields,
+      playTag: playTagFor(ctx.userId, memo.itemId),
     })
   );
 }
