@@ -186,7 +186,24 @@ export async function prepareFile(file: OfferedFile): Promise<void> {
   const link = { subtitleUrl: '', fileUrl: file.url, fileKey: fileKeyOf(file) };
   const reference = await referenceFor(link);
   if (!reference && audioSyncMode() !== 'off') await speechFor(link);
+  // The file's own track is in time with its video, so speech should find no
+  // shift: how far it lands from 0 is its error, with no subtitle picked.
+  else if (reference && audioSyncMode() === 'measure')
+    await measureSpeech(
+      { ...link, subtitleUrl: OWN_TRACK },
+      reference,
+      IN_TIME
+    );
 }
+
+const OWN_TRACK = 'own-track';
+const IN_TIME: RetimePlan = {
+  ratio: 1,
+  delays: [],
+  parts: [{ fromLine: 0, delayMs: 0 }],
+  fit: 1,
+  chance: 0,
+};
 
 /** A token for a synced link to `subtitleUrl` timed to `file`. */
 export async function createSyncLink(
@@ -338,7 +355,10 @@ async function measureSpeech(
     {
       mode: audioSyncMode(),
       fileKey: link.fileKey.slice(0, 12),
-      track: subtitleLogId(link.subtitleUrl),
+      track:
+        link.subtitleUrl === OWN_TRACK
+          ? 'the file’s own track'
+          : subtitleLogId(link.subtitleUrl),
       bySpeech: heard ?? 'no clear match',
       stretches: match.stretches,
       agreeing: `${match.agreeing}/${speech.length}`,
