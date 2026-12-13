@@ -1,4 +1,5 @@
 import { Router, type Request } from 'express';
+import { noteStreamed } from './streamedVersion.js';
 import {
   channelOf,
   checkInWatchSession,
@@ -214,6 +215,11 @@ async function record(
   const d = programme ? channelOf(found) : found;
   if (!d || (d.k !== 'movie' && d.k !== 'episode')) return;
   const itemId = programme ? encodeItemId(d) : rawId;
+  // Which version plays: a client that plays a version's own link (the
+  // Origin app) says so only here, so its subtitles are timed to it.
+  const msid = opts.mediaSourceId ?? opts.tracks?.mediaSourceId;
+  if (type !== 'stop' && msid && msid !== rawId.replace(/-/g, '').toLowerCase())
+    noteStreamed(ctx.userId, rawId.replace(/-/g, '').toLowerCase(), msid);
   const { tracks } = opts;
   if (programme || (await playingLive(ctx, d, itemId, opts.mediaSourceId))) {
     // The session still tracks what is on; only the history is skipped.

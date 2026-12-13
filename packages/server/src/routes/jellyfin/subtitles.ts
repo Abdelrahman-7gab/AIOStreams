@@ -133,6 +133,24 @@ export function startTranslation(url: string, lang: string): void {
   });
 }
 
+/**
+ * The version this profile plays, waiting up to 3 s for the first word of it
+ * when the item has several: a client asking for its subtitle right at the
+ * start may not have said yet which one it plays.
+ */
+async function playingVersion<T extends { msid: string }>(
+  userId: string,
+  itemId: string,
+  sources: T[]
+): Promise<T | undefined> {
+  const until = Date.now() + (sources.length > 1 ? 3000 : 0);
+  for (;;) {
+    const found = streamedOf(userId, itemId, sources);
+    if (found || Date.now() >= until) return found;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
+
 async function subtitleHandler(req: Request, res: Response) {
   const startedAt = Date.now();
   const msid = param(req, 'mediaSourceId').replace(/-/g, '').toLowerCase();
@@ -161,7 +179,7 @@ async function subtitleHandler(req: Request, res: Response) {
   // Timed to the file this user is streaming, which a client may not have
   // named here, once its own subtitle can be read.
   const playing =
-    streamedOf(loc.ctx.userId, loc.itemId, memo.sources) ?? source;
+    (await playingVersion(loc.ctx.userId, loc.itemId, memo.sources)) ?? source;
   if (playing && source && playing.msid !== source.msid)
     logger.info(
       { asked: source.filename, playing: playing.filename },
