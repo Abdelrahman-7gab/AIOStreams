@@ -321,21 +321,27 @@ export async function speechAt(
   const starts = AT.map((share) =>
     Math.max(0, Math.min(seconds - STRETCH_S, seconds * share))
   );
-  const audio = await Promise.all(starts.map((s) => stretchAudio(url, s)));
-  const chances = await speechChances(audio);
+  // Each stretch is transcribed as soon as it arrives, while the others download.
+  const words = wordSyncEnabled();
+  const started = Date.now();
+  const reads = starts.map(async (s) => {
+    const samples = await stretchAudio(url, s);
+    const heard = words
+      ? transcribe([samples], [s * 1000]).then(([w]) => w)
+      : undefined;
+    return { samples, heard };
+  });
+  const audio = await Promise.all(reads);
+  const chances = await speechChances(audio.map((a) => a.samples));
   const stretches: SpeechStretch[] = starts.map((s, i) => ({
     startMs: s * 1000,
-    endMs: s * 1000 + (audio[i].length / RATE) * 1000,
+    endMs: s * 1000 + (audio[i].samples.length / RATE) * 1000,
     speech: stretchSpeech(chances[i], s * 1000),
   }));
-  if (!wordSyncEnabled()) return { stretches };
-  const started = Date.now();
+  if (!words) return { stretches };
   try {
-    const words = await transcribe(
-      audio,
-      starts.map((s) => s * 1000)
-    );
-    words.forEach((w, i) => (stretches[i].words = w));
+    const heard = await Promise.all(audio.map((a) => a.heard!));
+    heard.forEach((w, i) => (stretches[i].words = w));
     return { stretches, wordsMs: Date.now() - started };
   } catch (error) {
     return {

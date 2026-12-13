@@ -759,9 +759,16 @@ export function buildMediaStreams(
     .join('&');
   const streams = embeddedStreams(record.parsedFile, record.bitrate);
   const externalStart = streams.length;
+  // One machine translation per language: SubMaker offers one per source.
+  const madeShown = new Set<string>();
   record.subtitles.forEach((sub, i) => {
     // Broken for good: left out (its position i still maps to the same URL).
     if (isBrokenSubtitle(sub.url)) return;
+    if (isMadeTranslation(sub)) {
+      const key = sub.lang.toLowerCase();
+      if (madeShown.has(key)) return;
+      madeShown.add(key);
+    }
     const index = externalStart + i;
     const format = opts.subtitleFormat(subtitleExtensionOf(sub.url));
     const url = opts.subtitleUrl(EXTERNAL_SUBTITLE_URL_BASE + i, format);
