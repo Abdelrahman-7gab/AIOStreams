@@ -4,6 +4,7 @@ import {
   buildMediaStreams,
   isMadeTranslation,
   translationToMake,
+  wantsAddedSubtitle,
 } from './media.js';
 import type { MediaSourceRecord, SubtitleTrack } from './types.js';
 
@@ -69,5 +70,21 @@ describe('buildMediaStreams', () => {
       listed.map((s) => s.Path),
       ['/s/1000', '/s/1001', '/s/1003']
     );
+  });
+});
+
+describe('wantsAddedSubtitle', () => {
+  const subs = [track('eng', 1), track('ara', 2)];
+  it('is true when the player turns on a listed subtitle in a wanted language', () => {
+    assert.equal(wantsAddedSubtitle(record(subs), 'Always', ['ara']), true);
+    assert.equal(wantsAddedSubtitle(record(subs), 'Smart', ['ar']), true);
+  });
+  it('is false when the mode turns no added subtitle on', () => {
+    assert.equal(wantsAddedSubtitle(record(subs), 'Default', ['ara']), false);
+    assert.equal(wantsAddedSubtitle(record(subs), 'None', ['ara']), false);
+  });
+  it('is false when no listed subtitle is in a wanted language', () => {
+    assert.equal(wantsAddedSubtitle(record(subs), 'Always', ['fre']), false);
+    assert.equal(wantsAddedSubtitle(record(subs), 'Always', []), false);
   });
 });

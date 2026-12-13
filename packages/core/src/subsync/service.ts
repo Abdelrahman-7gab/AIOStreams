@@ -221,11 +221,20 @@ const fileKeyOf = (file: OfferedFile) =>
  * Starts reading what `file` is timed by as it starts playing, so its
  * subtitles find it ready: its own subtitle, else its speech.
  */
-export async function prepareFile(file: OfferedFile): Promise<void> {
+export async function prepareFile(
+  file: OfferedFile,
+  opts: { subtitleComing?: boolean } = {}
+): Promise<void> {
   const link = { subtitleUrl: '', fileUrl: file.url, fileKey: fileKeyOf(file) };
   const reference = await referenceFor(link);
-  // Measuring reads every file at play; in use, only when a subtitle needs it.
-  if (!reference && audioSyncMode() === 'measure') await speechFor(link);
+  // Measuring reads every file at play; in use, only when a subtitle will need
+  // it: the player turns one on by itself, so the read starts with the video.
+  if (
+    !reference &&
+    (audioSyncMode() === 'measure' ||
+      (audioSyncMode() === 'on' && opts.subtitleComing))
+  )
+    await speechFor(link);
   // The file's own track is in time with its video, so speech should find no
   // shift: how far it lands from 0 is its error, with no subtitle picked.
   else if (reference && audioSyncMode() === 'measure')
