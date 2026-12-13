@@ -442,7 +442,7 @@ async function streamHandler(req: Request, res: Response) {
     res.status(404).json({ Message: 'No playable stream' });
     return;
   }
-  if (!source.notice) noteStreamed(loc.ctx.uuid, loc.itemId, source.msid);
+  if (!source.notice) noteStreamed(loc.ctx.userId, loc.itemId, source.msid);
   res.setHeader('Cache-Control', 'no-store');
   res.redirect(
     302,

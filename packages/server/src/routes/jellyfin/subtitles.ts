@@ -160,7 +160,8 @@ async function subtitleHandler(req: Request, res: Response) {
   const to = formatOf(param(req, 'format'));
   // Timed to the file this user is streaming, which a client may not have
   // named here, once its own subtitle can be read.
-  const playing = streamedOf(loc.ctx.uuid, loc.itemId, memo.sources) ?? source;
+  const playing =
+    streamedOf(loc.ctx.userId, loc.itemId, memo.sources) ?? source;
   if (playing && source && playing.msid !== source.msid)
     logger.info(
       { asked: source.filename, playing: playing.filename },
