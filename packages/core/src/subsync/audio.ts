@@ -34,7 +34,13 @@ const MAX_BOOST = 12;
 const MIN_SPEECH_MS = 250;
 /** Shorter pauses don't end speech. */
 const MIN_PAUSE_MS = 100;
-const WHOLE_LIMIT_MS = 600_000;
+// Releases differ by an intro or a recap, not more: a wider search lets a
+// dense subtitle fit five samples by chance (seen: sped up 4% and moved 162 s).
+const WHOLE_LIMIT_MS = 120_000;
+/** A frame-rate change is the rarer case: it needs one more stretch to agree. */
+const MIN_AGREE_RESCALED = 4;
+/** How far past the file's end a retimed subtitle may run. */
+const PAST_END_MS = 30_000;
 /** How far one stretch may be from the whole's delay, and how close stretches must agree. */
 const STRETCH_LIMIT_MS = 5000;
 const AGREE_MS = 300;
@@ -330,8 +336,26 @@ export function planFromSpeech(
   stretches: SpeechStretch[],
   target: Span[]
 ): SpeechMatch {
+  // The same frame rate first; another only when that finds nothing.
+  const plain = matchSpeech(stretches, target, [1], MIN_AGREE);
+  if (plain.plan) return plain;
+  const rescaled = matchSpeech(
+    stretches,
+    target,
+    undefined,
+    MIN_AGREE_RESCALED
+  );
+  return rescaled.plan ? rescaled : plain;
+}
+
+function matchSpeech(
+  stretches: SpeechStretch[],
+  target: Span[],
+  ratios: readonly number[] | undefined,
+  minAgree: number
+): SpeechMatch {
   const heard = stretches.flatMap((s) => s.speech);
-  const whole = alignSubtitles(heard, target, WHOLE_LIMIT_MS);
+  const whole = alignSubtitles(heard, target, WHOLE_LIMIT_MS, ratios);
   if (!whole) return { plan: null, stretches: [], agreeing: 0 };
   const moved = target.map((l) => ({
     startMs: l.startMs * whole.ratio + whole.delayMs,
@@ -345,11 +369,17 @@ export function planFromSpeech(
   const clear = found.filter((d): d is number => d !== null);
   const middle = [...clear].sort((a, b) => a - b)[clear.length >> 1] ?? 0;
   const agreeing = clear.filter((d) => Math.abs(d - middle) <= AGREE_MS);
-  if (agreeing.length < MIN_AGREE)
+  if (agreeing.length < minAgree)
     return { plan: null, stretches: found, agreeing: agreeing.length };
   const delayMs =
     whole.delayMs +
     Math.round(agreeing.reduce((a, b) => a + b, 0) / agreeing.length);
+  // The stretches sit at shares `AT` of the file: the last gives its length.
+  const last = stretches.at(-1);
+  const fileEndMs = last ? last.startMs / AT[AT.length - 1] : Infinity;
+  const lastLine = Math.max(...target.map((l) => l.endMs));
+  if (lastLine * whole.ratio + delayMs > fileEndMs + PAST_END_MS)
+    return { plan: null, stretches: found, agreeing: agreeing.length };
   return {
     plan: {
       ratio: whole.ratio,

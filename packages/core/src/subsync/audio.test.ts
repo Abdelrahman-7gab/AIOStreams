@@ -55,6 +55,21 @@ describe('planFromSpeech', () => {
     assert.ok(agreeing >= 3);
   });
 
+  it('refuses a move no release differs by (3 minutes)', () => {
+    const far = lines.map((l) => ({
+      startMs: l.startMs - 180_000,
+      endMs: l.endMs - 180_000,
+    }));
+    assert.equal(planFromSpeech(speech, far).plan, null);
+  });
+
+  it('finds a subtitle already in time as no change', () => {
+    const { plan } = planFromSpeech(speech, lines);
+    assert.ok(plan);
+    assert.equal(plan.ratio, 1);
+    assert.ok(Math.abs(plan.parts[0].delayMs) < 100);
+  });
+
   it('finds a subtitle made for 25 fps', () => {
     const r = 25 / (24000 / 1001);
     const pal = lines.map((l) => ({
