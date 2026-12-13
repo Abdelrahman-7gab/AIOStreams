@@ -1,4 +1,5 @@
 import { Router, type Request, type Response } from 'express';
+import { noteStreamed } from './streamedVersion.js';
 import {
   allSourcesOf,
   chooseReleaseFile,
@@ -441,6 +442,7 @@ async function streamHandler(req: Request, res: Response) {
     res.status(404).json({ Message: 'No playable stream' });
     return;
   }
+  if (!source.notice) noteStreamed(loc.ctx.uuid, loc.itemId, source.msid);
   res.setHeader('Cache-Control', 'no-store');
   res.redirect(
     302,
