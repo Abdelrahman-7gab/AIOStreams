@@ -22,4 +22,10 @@ describe('subtitleLogId', () => {
     assert.match(id, /^subs\.example#[A-Za-z0-9_-]{8}$/);
     assert.ok(!id.includes(CONFIG));
   });
+  it('survives a malformed escape in the id', () => {
+    assert.equal(
+      subtitleLogId('https://submaker.example/x/subtitle/bad%E0%A4/eng.srt'),
+      'subtitle:bad%E0%A4'
+    );
+  });
 });

@@ -766,6 +766,7 @@ export function buildMediaStreams(
     const format = opts.subtitleFormat(subtitleExtensionOf(sub.url));
     const url = opts.subtitleUrl(EXTERNAL_SUBTITLE_URL_BASE + i, format);
     const language = subtitleLanguage(sub.lang);
+    const title = externalSubtitleTitle(sub, language.name);
     streams.push({
       Type: 'Subtitle',
       Index: index,
@@ -774,10 +775,8 @@ export function buildMediaStreams(
       SupportsExternalStream: true,
       Codec: subtitleCodecFor(format),
       Language: language.code,
-      DisplayTitle: externalSubtitleTitle(sub, language.name),
-      Title: isMadeTranslation(sub)
-        ? externalSubtitleTitle(sub, language.name)
-        : sub.title,
+      DisplayTitle: title,
+      Title: isMadeTranslation(sub) ? title : sub.title,
       IsDefault: false,
       IsForced: sub.forced ?? false,
       IsHearingImpaired: sub.hearingImpaired ?? false,

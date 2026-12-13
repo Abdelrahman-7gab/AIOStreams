@@ -84,7 +84,13 @@ const DRAIN_TIMEOUT_MS = 15_000;
 async function initialiseDatabase() {
   try {
     await initDb(appConfig.bootstrap.databaseUri);
-    await loadBrokenSubtitles();
+    // Best effort: a list that only hides subtitles never stops startup.
+    await loadBrokenSubtitles().catch((error) =>
+      logger.warn(
+        { err: error instanceof Error ? error.message : String(error) },
+        'could not load broken subtitles'
+      )
+    );
     await initialiseConfig();
     installPrivateAddressGuard();
   } catch (error) {

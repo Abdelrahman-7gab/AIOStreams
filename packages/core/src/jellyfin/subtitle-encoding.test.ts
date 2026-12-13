@@ -10,8 +10,15 @@ describe('decodeSubtitleBytes', () => {
     assert.equal(decodeSubtitleBytes(cp1256, 'ara'), 'مرحبا');
     assert.equal(decodeSubtitleBytes(cp1256, 'ar-EG'), 'مرحبا');
   });
+  it('reads the code page of a track labelled by name, as addons do', () => {
+    for (const label of ['Arabic', 'Make Arabic'])
+      assert.equal(decodeSubtitleBytes(cp1256, label), 'مرحبا');
+  });
   it('keeps UTF-8 as it is, whatever the language says', () => {
-    assert.equal(decodeSubtitleBytes(Buffer.from('مرحبا', 'utf8'), 'ara'), 'مرحبا');
+    assert.equal(
+      decodeSubtitleBytes(Buffer.from('مرحبا', 'utf8'), 'ara'),
+      'مرحبا'
+    );
     assert.equal(decodeSubtitleBytes(Buffer.from('﻿hé', 'utf8'), 'fre'), 'hé');
   });
   it('reads UTF-16 by its mark', () => {
