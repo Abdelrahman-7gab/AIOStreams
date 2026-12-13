@@ -89,11 +89,11 @@ const TRANSLATION_GIVE_UP_MS = 8 * 60_000;
 /** How long a finished translation is kept for its requests. */
 const TRANSLATION_KEEP_MS = 15 * 60_000;
 /**
- * How long a subtitle request waits for a machine translation. With the
- * fetch (15 s) and retime (4 s) that may follow, under mpv's 60 s limit;
- * ExoPlayer has none.
+ * How long a subtitle request waits for a machine translation. The Android TV
+ * app gives up on a subtitle after about 20 s (seen 2026-12-13: it asked again
+ * every 20 s and never got the answers sent at 35 s), so then the lines so far.
  */
-const TRANSLATION_WAIT_MS = 35_000;
+const TRANSLATION_WAIT_MS = 12_000;
 const translations = new Map<string, Promise<string | null>>();
 
 /**
@@ -186,7 +186,8 @@ async function subtitleHandler(req: Request, res: Response) {
     let retimed: string | null = null;
     let timedOut = false;
     let judged: Awaited<ReturnType<typeof judgeToFile>> | undefined;
-    if (sync) {
+    // A stand-in or a translation still being made: nothing final to time.
+    if (sync && failure !== 'temporary') {
       const work = judgeToFile(fetched.raw, sync.link).catch((error) => {
         logger.debug(
           { err: error instanceof Error ? error.message : String(error) },
@@ -205,7 +206,8 @@ async function subtitleHandler(req: Request, res: Response) {
     let aheadTranslation: string | undefined;
     if (started) aheadTranslation = made ? 'finished' : 'not ready';
     let syncVerdict = 'off';
-    if (sync && timedOut) syncVerdict = 'file timings still loading';
+    if (sync && failure === 'temporary') syncVerdict = 'not final';
+    else if (sync && timedOut) syncVerdict = 'file timings still loading';
     else if (sync) syncVerdict = judged?.outcome ?? 'failed';
     logger.info(
       {
