@@ -1,6 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { planFromSpeech, speechSpans, type SpeechStretch } from './audio.js';
+import {
+  planFromSpeech,
+  speechSpans,
+  stretchSpeech,
+  type SpeechStretch,
+} from './audio.js';
 import type { Span } from './align.js';
 
 /** Dialogue lines with uneven gaps, as a seeded generator gives them. */
@@ -86,5 +91,31 @@ describe('speechSpans', () => {
     assert.equal(spans.length, 1);
     assert.equal(spans[0].startMs, 1000);
     assert.equal(spans[0].endMs, 1000 + 42 * frame);
+  });
+});
+
+describe('stretchSpeech', () => {
+  // 32 ms frames: 4 s of clear lines (0.95) under music the model half-hears (0.5).
+  const frames = (ms: number, p: number) => Array(Math.round(ms / 32)).fill(p);
+  const loud = [
+    ...frames(2000, 0.5),
+    ...frames(3000, 0.95),
+    ...frames(2000, 0.5),
+    ...frames(3000, 0.95),
+    ...frames(2000, 0.5),
+    ...frames(3000, 0.95),
+    ...frames(2000, 0.5),
+  ];
+  it('cuts a run-on block into its lines at a stricter threshold', () => {
+    assert.equal(speechSpans(loud, 0).length, 1);
+    assert.equal(stretchSpeech(loud, 0).length, 3);
+  });
+  it('leaves clean speech as it is', () => {
+    const clean = [
+      ...frames(2000, 0.9),
+      ...frames(1000, 0),
+      ...frames(2500, 0.9),
+    ];
+    assert.deepEqual(stretchSpeech(clean, 0), speechSpans(clean, 0));
   });
 });
