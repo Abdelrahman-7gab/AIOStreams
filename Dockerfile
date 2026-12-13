@@ -180,6 +180,20 @@ RUN curl -fsSL -o ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VER
   && make -j"$(nproc)" ffprobe ffmpeg \
   && strip ffprobe ffmpeg
 
+# Speech recognition for subtitle sync by words: NVIDIA Parakeet 110M (int8,
+# CC-BY-4.0) packaged for sherpa-onnx.
+FROM debian:12-slim AS parakeet
+ARG PARAKEET=sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000-int8
+ARG PARAKEET_SHA256=17f945007b52ccd8b7200ffc7c5652e9e8e961dfdf479cefcabd06cf5703630b
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates curl bzip2 \
+  && rm -rf /var/lib/apt/lists/*
+WORKDIR /out
+RUN curl -fsSL -o /tmp/model.tar.bz2 "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/${PARAKEET}.tar.bz2" \
+  && echo "${PARAKEET_SHA256}  /tmp/model.tar.bz2" | sha256sum -c - \
+  && tar -xjf /tmp/model.tar.bz2 --strip-components=1 -C /out "${PARAKEET}/model.int8.onnx" "${PARAKEET}/tokens.txt" \
+  && rm /tmp/model.tar.bz2
+
 FROM gcr.io/distroless/nodejs24-debian13 AS production
 
 LABEL org.opencontainers.image.title="AIOStreams"
@@ -199,6 +213,7 @@ COPY --from=impersonate /impersonate /usr/local/bin/impersonate
 COPY --from=engine /out/bin/aiostreams-engine /usr/local/bin/aiostreams-engine
 ENV NODE_OPTIONS="--max-semi-space-size=8 --expose-gc"
 COPY --from=runtime /runtime /app
+COPY --from=parakeet /out /app/resources/parakeet
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
   CMD ["/nodejs/bin/node", "/app/scripts/healthcheck.js"]

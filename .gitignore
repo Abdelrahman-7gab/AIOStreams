@@ -11,3 +11,5 @@ metadata.json
 data/
 testing/
 build/
+# Speech recognition model for subtitle sync: downloaded at image build (Dockerfile).
+/resources/parakeet/
