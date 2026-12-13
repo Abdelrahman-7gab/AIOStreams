@@ -23,6 +23,13 @@ const SUBMAKER_STAND_IN =
 const FOR_NOW =
   /did not respond in time|try again in a few minutes|try again later or pick|rate.?limit|too many requests|connection (refused|was reset)|unreachable|DNS error|SSL\/TLS/i;
 
+// SubMaker's translation still being made: its loading subtitle, or the lines
+// so far with a tail cue, both running to 4 hours.
+const IN_PROGRESS = /--> 04:00:00,000\r?\nTRANSLATION IN PROGRESS/;
+
+/** A machine translation the addon is still making; asked again later, it has more. */
+export const translationInProgress = (text: string) => IN_PROGRESS.test(text);
+
 /**
  * Whether a downloaded subtitle is an addon's stand-in for a failure:
  * 'permanent' (the file is broken or gone), 'temporary', or null (a real subtitle).
@@ -31,6 +38,8 @@ export function subtitleFailureOf(
   text: string
 ): 'permanent' | 'temporary' | null {
   // ponytail: SubMaker's English wording; a stand-in in another UI language is served as it is.
+  // Checked first: its loading subtitle carries the stand-in's note too.
+  if (translationInProgress(text)) return 'temporary';
   if (text.length > 4000 || !SUBMAKER_STAND_IN.test(text)) return null;
   return FOR_NOW.test(text) ? 'temporary' : 'permanent';
 }

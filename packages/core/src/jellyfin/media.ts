@@ -10,7 +10,7 @@ import { streamReleaseKey } from '../release-blocklist/stream-keys.js';
 import { probeBeforePlay } from '../media-info/play.js';
 import { isBrokenSubtitle } from './broken-subtitles.js';
 import type { ContributionIds } from '../media-info/contribute.js';
-import { languageToIso6392 } from '../utils/languages.js';
+import { languageToIso6392, tagLanguage } from '../utils/languages.js';
 import { subtitleLanguage } from './enrichment.js';
 import {
   defaultTrackIndexes,
@@ -916,4 +916,40 @@ export function placeholderMediaSource(
       },
     ],
   };
+}
+
+/** SubMaker's "Make <language>" entries: a machine translation, made when opened. */
+const isMadeTranslation = (sub: SubtitleTrack) => /^make\s/i.test(sub.lang);
+
+const languageKey = (code: string | undefined) =>
+  code ? (tagLanguage(code) ?? code.toLowerCase()) : undefined;
+
+/**
+ * The machine translation worth starting before it is opened: the addon's
+ * first "Make" entry in the first of the user's subtitle languages that has no
+ * subtitle of its own, unless one before it has. That is the track a player
+ * picks, as a "Make Arabic" entry reads as Arabic.
+ */
+export function translationToMake(
+  record: MediaSourceRecord,
+  languages: string[]
+): SubtitleTrack | undefined {
+  const embedded = new Set(
+    embeddedSubtitleStreams(record.parsedFile).map((s) =>
+      languageKey(typeof s.Language === 'string' ? s.Language : undefined)
+    )
+  );
+  for (const wanted of new Set(languages.map(languageKey))) {
+    if (!wanted) continue;
+    if (embedded.has(wanted)) return undefined;
+    const tracks = record.subtitles.filter(
+      (s) =>
+        !isBrokenSubtitle(s.url) &&
+        languageKey(subtitleLanguage(s.lang).code) === wanted
+    );
+    if (tracks.some((s) => !isMadeTranslation(s))) return undefined;
+    const made = tracks.find(isMadeTranslation);
+    if (made) return made;
+  }
+  return undefined;
 }

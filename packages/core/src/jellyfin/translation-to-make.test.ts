@@ -1,0 +1,42 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { translationToMake } from './media.js';
+import type { MediaSourceRecord, SubtitleTrack } from './types.js';
+
+const track = (lang: string, n: number): SubtitleTrack => ({
+  id: `${lang}-${n}`,
+  url: `https://submaker.example/${lang.startsWith('Make') ? 'translate' : 'subtitle'}/${n}/x.srt`,
+  lang,
+  source: 'addon',
+});
+const record = (subtitles: SubtitleTrack[]) =>
+  ({ subtitles, parsedFile: undefined }) as unknown as MediaSourceRecord;
+
+describe('translationToMake', () => {
+  it('starts the first Arabic translation when there is no Arabic subtitle', () => {
+    const subs = [
+      track('eng', 1),
+      track('Make Arabic', 2),
+      track('Make Arabic', 3),
+    ];
+    assert.equal(translationToMake(record(subs), ['ara', 'eng']), subs[1]);
+  });
+  it('starts nothing when an Arabic subtitle exists', () => {
+    const subs = [track('ara', 1), track('Make Arabic', 2)];
+    assert.equal(translationToMake(record(subs), ['ara']), undefined);
+  });
+  it('starts nothing when a language before Arabic has a subtitle', () => {
+    const subs = [track('eng', 1), track('Make Arabic', 2)];
+    assert.equal(translationToMake(record(subs), ['eng', 'ara']), undefined);
+  });
+  it('starts nothing for a user who wants no subtitle language', () => {
+    assert.equal(
+      translationToMake(record([track('Make Arabic', 1)]), []),
+      undefined
+    );
+  });
+  it('skips a wanted language nothing can make', () => {
+    const subs = [track('Make Arabic', 1)];
+    assert.equal(translationToMake(record(subs), ['fre', 'ara']), subs[0]);
+  });
+});
