@@ -32,7 +32,6 @@ import {
   addonCatalog,
   alias,
   subsync,
-  ownTrack,
 } from './routes/stremio/index.js';
 import {
   manifest as chillLinkManifest,
@@ -208,8 +207,6 @@ stremioAuthRouter.use('/subtitles', subtitle);
 stremioAuthRouter.use('/subsync', subsync);
 stremioAuthRouter.use('/addon_catalog', addonCatalog);
 
-// Before the per-user mount, whose two path parts this would otherwise fill.
-app.use('/stremio/own-track', stremioSubtitleRateLimiter, ownTrack);
 app.use('/stremio', stremioRouter); // For public routes
 
 app.use(
