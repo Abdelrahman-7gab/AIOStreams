@@ -23,7 +23,7 @@ import {
   playTagFor,
   readToken,
   allSourcesOf,
-  WatchSessionRepository,
+  lastVersionOnDevice,
 } from '@aiostreams/core';
 import { jfOptional, param } from './context.js';
 import { ensureMemo, locate, pickSource } from './playback.js';
@@ -257,13 +257,11 @@ async function subtitleHandler(req: Request, res: Response) {
       const deviceId = readToken(loc.ctx.token)?.d ?? loc.ctx.client.deviceId;
       if (!deviceId || deviceId === 'unknown' || !memo.videoId)
         return undefined;
-      const last = await WatchSessionRepository.lastSourceOnDevice(
+      const last = await lastVersionOnDevice(
         loc.ctx.watch,
         deviceId,
-        memo.videoId,
-        // However old: a link opened since still wins, and a version gone from the list is skipped.
-        0
-      ).catch(() => null);
+        memo.videoId
+      );
       if (!last) return undefined;
       const record =
         memo.sources.find((s) => s.msid === last.mediaSourceId) ??

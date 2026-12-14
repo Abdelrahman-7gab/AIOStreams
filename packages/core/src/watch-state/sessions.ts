@@ -14,12 +14,67 @@ import { getWatchStateProvider } from './index.js';
 import { playedThrough } from './local-provider.js';
 import { scopeOf, type ContentRef, type WatchScope } from './types.js';
 import { watchIdentityFor } from './canonical.js';
+import { Cache } from '../utils/cache.js';
 
 const logger = createLogger('watch-sessions');
 
 const SWEEP_BATCH = 200;
 /** Long enough to absorb a stop that arrives after the sweep closed the row. */
 const CLOSED_RETENTION_MS = 6 * 3600_000;
+
+/**
+ * The version each device last reported playing for a video, kept on disk for
+ * good: sessions are deleted hours after they close, and a subtitle request
+ * that can't say what plays (the TV app) is timed to this.
+ */
+const deviceVersions = () =>
+  Cache.getInstance<string, { mediaSourceId: string; at: number }>(
+    'device-version',
+    undefined,
+    'sql'
+  );
+const FOREVER_S = 10 * 365 * 24 * 3600;
+const deviceVersionKey = (
+  scope: WatchScope,
+  deviceId: string,
+  videoId: string
+) => `${scope.uuid}|${scope.profile}|${deviceId}|${videoId}`;
+
+function rememberDeviceVersion(
+  scope: WatchScope,
+  deviceId: string | null | undefined,
+  videoId: string | null | undefined,
+  mediaSourceId: string | null | undefined,
+  at: number
+): void {
+  if (!deviceId || !videoId || !mediaSourceId) return;
+  void deviceVersions()
+    .set(
+      deviceVersionKey(scope, deviceId, videoId),
+      { mediaSourceId, at },
+      FOREVER_S
+    )
+    .catch(() => undefined);
+}
+
+/** The version `deviceId` last reported for `videoId`: its open session's, else the one kept on disk. */
+export async function lastVersionOnDevice(
+  scope: WatchScope,
+  deviceId: string,
+  videoId: string
+): Promise<{ mediaSourceId: string; at: number } | null> {
+  const live = await WatchSessionRepository.lastSourceOnDevice(
+    scope,
+    deviceId,
+    videoId,
+    0
+  ).catch(() => null);
+  const kept = await deviceVersions()
+    .get(deviceVersionKey(scope, deviceId, videoId))
+    .catch(() => undefined);
+  if (live && (!kept || live.at >= kept.at)) return live;
+  return kept ?? null;
+}
 
 /** Hashed because both parts come from request headers. */
 export function sessionKeyFor(client: {
@@ -57,6 +112,13 @@ export async function openWatchSession(
   } & PlayingTracks = {}
 ): Promise<WatchSessionRow | null> {
   const identity = await watchIdentityFor(ref);
+  rememberDeviceVersion(
+    ctx.scope,
+    ctx.client?.deviceId,
+    identity.videoId,
+    opts.mediaSourceId,
+    Date.now()
+  );
   return WatchSessionRepository.open(ctx.scope, ctx.sessionKey, {
     mediaSourceId: opts.mediaSourceId,
     audioStreamIndex: opts.audioStreamIndex,
@@ -96,6 +158,14 @@ export async function checkInWatchSession(
   const existing = await WatchSessionRepository.get(ctx.scope, ctx.sessionKey);
   const at = Date.now();
   await WatchSessionRepository.checkIn(ctx.scope, ctx.sessionKey, at, patch);
+  if (existing && existing.endedAt == null)
+    rememberDeviceVersion(
+      ctx.scope,
+      existing.deviceId,
+      existing.videoId,
+      patch.mediaSourceId ?? existing.mediaSourceId,
+      at
+    );
 
   if (!existing || existing.endedAt != null || patch.paused == null) {
     return { transition: null, row: existing };
