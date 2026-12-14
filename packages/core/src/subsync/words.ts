@@ -1,6 +1,14 @@
 import { fileURLToPath } from 'node:url';
 import type { OfflineRecognizer } from 'sherpa-onnx-node';
-import { RATIOS } from './align.js';
+import {
+  AGREE_MS,
+  MIN_AGREE,
+  MIN_AGREE_RESCALED,
+  PAST_END_MS,
+  RATIOS,
+  SAMPLE_RATE,
+  WHOLE_LIMIT_MS,
+} from './align.js';
 import { plainCueText, type SubtitleCue } from './cues.js';
 import type { RetimePlan } from './plan.js';
 
@@ -51,7 +59,7 @@ function asr(): Promise<OfflineRecognizer> {
     const { OfflineRecognizer } =
       (mod as unknown as { default?: typeof mod }).default ?? mod;
     return OfflineRecognizer.createAsync({
-      featConfig: { sampleRate: 16_000, featureDim: 80 },
+      featConfig: { sampleRate: SAMPLE_RATE, featureDim: 80 },
       modelConfig: {
         nemoCtc: { model: `${MODEL_DIR}model.int8.onnx` },
         tokens: `${MODEL_DIR}tokens.txt`,
@@ -81,16 +89,21 @@ export function wordsOf(
 ): HeardWord[] {
   const words: HeardWord[] = [];
   let word = '';
-  let atMs = 0;
+  let atMs: number | null = 0;
   const flush = () => {
     const normal = normalWord(word);
-    if (normal) words.push({ word: normal, atMs });
+    // A word the model gave no time for can't vote on a shift: skipped.
+    if (normal && atMs !== null) words.push({ word: normal, atMs });
   };
   tokens.forEach((token, i) => {
     if (!word || token.startsWith(' ')) {
       flush();
       word = token;
-      atMs = offsetMs + (timestamps[i] ?? 0) * 1000;
+      const at = timestamps[i];
+      atMs =
+        typeof at === 'number' && Number.isFinite(at)
+          ? offsetMs + at * 1000
+          : null;
     } else word += token;
   });
   flush();
@@ -109,15 +122,15 @@ export async function transcribe(
   return Promise.all(
     audio.map(async (samples, i) => {
       const stream = run.createStream();
-      stream.acceptWaveform({ sampleRate: 16_000, samples });
+      stream.acceptWaveform({ sampleRate: SAMPLE_RATE, samples });
       const result = await run.decodeAsync(stream);
       return wordsOf(result.tokens, result.timestamps, startsMs[i]);
     })
   );
 }
 
-/** Releases differ by an intro or a recap: shifts further than this aren't looked for. */
-const LIMIT_MS = 120_000;
+/** Shifts further than `WHOLE_LIMIT_MS` aren't looked for. */
+const LIMIT_MS = WHOLE_LIMIT_MS;
 const BIN_MS = 100;
 /** Bins either side a peak gathers: word times inside a line are estimates. */
 const SPREAD_BINS = 3;
@@ -129,17 +142,8 @@ const MIN_SCORE = 3;
 const MIN_LEAD = 2;
 /** Another shift closer than this is the same one, blurred. */
 const APART_MS = 1500;
-const AGREE_MS = 300;
-const MIN_AGREE = 3;
-const MIN_AGREE_RESCALED = 4;
-/**
- * Calibration: how long after a line appears its first word is heard. Words
- * inside a line are placed evenly from its start; measured plays tune this.
- */
-const WORD_LEAD_MS = 0;
-const PAST_END_MS = 30_000;
 
-/** When each word of `cues` is said, estimated: spread evenly across its line. */
+/** When each word of `cues` is said, estimated: placed evenly from its line's start. */
 function wordTimes(cues: SubtitleCue[]): Map<string, number[]> {
   const times = new Map<string, number[]>();
   for (const cue of cues) {
@@ -150,7 +154,7 @@ function wordTimes(cues: SubtitleCue[]): Map<string, number[]> {
     const length = Math.max(0, cue.endMs - cue.startMs);
     words.forEach((word, k) => {
       if (word.length < MIN_LETTERS) return;
-      const at = cue.startMs + WORD_LEAD_MS + (k / words.length) * length;
+      const at = cue.startMs + (k / words.length) * length;
       const list = times.get(word);
       if (list) list.push(at);
       else times.set(word, [at]);
@@ -166,7 +170,7 @@ function stretchDelay(
   ratio: number
 ): { delayMs: number; score: number } | null {
   const bins = new Map<number, number>();
-  const deltas: { delta: number; weight: number }[] = [];
+  const deltas: number[] = [];
   for (const { word, atMs } of words) {
     // Only where this word could be said for a shift within `LIMIT_MS`; a word
     // said all through an episode can still be rare there.
@@ -174,14 +178,13 @@ function stretchDelay(
       (at) => Math.abs(atMs - at * ratio) <= LIMIT_MS
     );
     if (!said.length || said.length > MAX_SAID) continue;
-    // A full vote for each place: the right shift gathers one from every word
+    // A vote for each place: the right shift gathers one from every word
     // that matches, the wrong ones spread across thousands of bins.
-    const weight = 1;
     for (const at of said) {
       const delta = atMs - at * ratio;
       const bin = Math.round(delta / BIN_MS);
-      bins.set(bin, (bins.get(bin) ?? 0) + weight);
-      deltas.push({ delta, weight });
+      bins.set(bin, (bins.get(bin) ?? 0) + 1);
+      deltas.push(delta);
     }
   }
   const scoreAt = (bin: number) => {
@@ -203,10 +206,9 @@ function stretchDelay(
     if (Math.abs(bin - peak) > apart) runner = Math.max(runner, scoreAt(bin));
   if (best < MIN_LEAD * runner) return null;
   const near = deltas.filter(
-    (d) => Math.abs(d.delta - peak * BIN_MS) <= (SPREAD_BINS + 0.5) * BIN_MS
+    (d) => Math.abs(d - peak * BIN_MS) <= (SPREAD_BINS + 0.5) * BIN_MS
   );
-  const total = near.reduce((sum, d) => sum + d.weight, 0);
-  const delayMs = near.reduce((sum, d) => sum + d.delta * d.weight, 0) / total;
+  const delayMs = near.reduce((sum, d) => sum + d, 0) / near.length;
   return { delayMs, score: best };
 }
 
@@ -227,8 +229,12 @@ export function planFromWords(
     (sum, s) => sum + s.words.filter((w) => times.has(w.word)).length,
     0
   );
+  // Ratio 1 first: it is the result when no hypothesis passes, and wins ties.
+  const ratios = [1, ...RATIOS.filter((r) => r !== 1)];
+  const lastLine = Math.max(...cues.map((c) => c.endMs));
   let fallback: WordMatch | null = null;
-  for (const ratio of RATIOS) {
+  let best: WordMatch | null = null;
+  for (const ratio of ratios) {
     const minAgree = ratio === 1 ? MIN_AGREE : MIN_AGREE_RESCALED;
     const found = stretches.map((s) => stretchDelay(s.words, times, ratio));
     const delays = found.map((f) => (f ? Math.round(f.delayMs) : null));
@@ -247,8 +253,9 @@ export function planFromWords(
     const delayMs = Math.round(
       agreeing.reduce((a, b) => a + b, 0) / agreeing.length
     );
-    const lastLine = Math.max(...cues.map((c) => c.endMs));
     if (lastLine * ratio + delayMs > fileEndMs + PAST_END_MS) continue;
+    // The most stretches agreeing wins, the earlier hypothesis on a tie.
+    if (best && agreeing.length <= best.agreeing) continue;
     match.plan = {
       ratio,
       delays: cues.map(() => delayMs),
@@ -256,7 +263,7 @@ export function planFromWords(
       fit: agreeing.length / stretches.length,
       chance: 0,
     };
-    return match;
+    best = match;
   }
-  return fallback!;
+  return best ?? fallback!;
 }

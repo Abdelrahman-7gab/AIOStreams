@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { SubtitleCue } from './cues.js';
+import { RATIOS } from './align.js';
 import { planFromWords, wordsOf, type WordStretch } from './words.js';
 
 const VOCAB = (
@@ -128,5 +129,23 @@ describe('wordsOf', () => {
         ['raw', 47_000],
       ]
     );
+  });
+
+  it('skips words the model gave no time for', () => {
+    const words = wordsOf([' one', ' two', ' three'], [1, 2], 0);
+    assert.deepEqual(
+      words.map((w) => [w.word, w.atMs]),
+      [
+        ['one', 1000],
+        ['two', 2000],
+      ]
+    );
+  });
+});
+
+describe('RATIOS', () => {
+  it('is read-only and starts with no change', () => {
+    assert.ok(Object.isFrozen(RATIOS));
+    assert.equal(RATIOS[0], 1);
   });
 });

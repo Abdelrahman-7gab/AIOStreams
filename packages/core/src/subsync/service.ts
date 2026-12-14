@@ -34,7 +34,9 @@ const OFFERED_TTL_S = 6 * 3600;
 const LINK_TTL_S = 24 * 3600;
 /**
  * What a sync worked out for a file never changes, so it is kept on disk (the
- * SQL cache) for good: a resume, a rewatch or a deploy finds it done.
+ * SQL cache) for good: a resume, a rewatch or a deploy finds it done. Not
+ * unbounded: the shared SQL cache holds at most SQL_CACHE_MAX_SIZE rows
+ * (100k by default) and drops the least recently used ones past that.
  */
 const FOREVER_S = 10 * 365 * 24 * 3600;
 /** A file's own track timings and its speech. */
@@ -49,6 +51,8 @@ const MIN_LINES = 30;
 /** Delays smaller than this leave a subtitle as it is. */
 const IN_SYNC_MS = 150;
 const MAX_OFFERED = 300;
+/** How long a subtitle request waits for its sync in 'on' mode before sending the subtitle as it is. */
+const ON_REQUEST_MS = 12_000;
 
 /** On unless `SUBTITLE_SYNC_ENABLED=false`. */
 export function subtitleSyncEnabled(): boolean {
@@ -89,8 +93,14 @@ const offered = () =>
         files.reduce((sum, f) => sum + textBytes(f.url, f.filename), 64),
     }
   );
+// Links carry credentialed URLs, so they stay in memory and expire in a day.
+// They are made again whenever subtitles are listed, and a synced body is
+// found by its token (a hash of the subtitle and file), so a restart loses nothing.
 const links = () =>
-  Cache.getInstance<string, SyncLink>('subsync-links', undefined, 'sql');
+  Cache.getInstance<string, SyncLink>('subsync-links', 32 * MB, 'memory', {
+    sizeOf: (link: SyncLink) =>
+      textBytes(link.subtitleUrl, link.fileUrl, link.fileKey),
+  });
 const references = () =>
   Cache.getInstance<string, Span[] | 'none'>(
     'subsync-reference',
@@ -262,7 +272,7 @@ export async function createSyncLink(
   const fileKey = fileKeyOf(file);
   const token = hash(`${subtitleUrl}|${fileKey}`);
   const link = { subtitleUrl, fileUrl: file.url, fileKey };
-  await links().set(token, link, FOREVER_S);
+  await links().set(token, link, LINK_TTL_S);
   return { token, link };
 }
 
@@ -591,27 +601,46 @@ export async function syncedSubtitle(
   const text = original.body.toString('latin1');
   const failure = subtitleFailureOf(text) ?? undefined;
   if (failure) {
-    await outcomes()
-      .set(token, 'notice', outcomeTtl('notice'))
-      .catch(() => undefined);
+    // A temporary failure is not remembered: the next ask fetches again.
+    if (failure === 'permanent')
+      await outcomes()
+        .set(token, 'notice', outcomeTtl('notice'))
+        .catch(() => undefined);
     return { ...original, synced: false, failure };
   }
-  const { body, outcome } = await judgeToFile(text, link);
-  if (outcome === 'notice') noteNotice(link.subtitleUrl, text);
-  await outcomes()
-    .set(token, outcome, outcomeTtl(outcome))
-    .catch(() => undefined);
-  if (body === null) return { ...original, synced: false };
-  await synced().set(
-    token,
-    { body, contentType: original.contentType },
-    FOREVER_S
-  );
-  return {
-    body: Buffer.from(body, 'latin1'),
-    contentType: original.contentType,
-    synced: true,
-  };
+  const work = (async (): Promise<SubtitleAnswer> => {
+    const { body, outcome } = await judgeToFile(text, link);
+    if (outcome === 'notice') noteNotice(link.subtitleUrl, text);
+    await outcomes()
+      .set(token, outcome, outcomeTtl(outcome))
+      .catch(() => undefined);
+    if (body === null) return { ...original, synced: false };
+    await synced().set(
+      token,
+      { body, contentType: original.contentType },
+      FOREVER_S
+    );
+    return {
+      body: Buffer.from(body, 'latin1'),
+      contentType: original.contentType,
+      synced: true,
+    };
+  })();
+  if (audioSyncMode() !== 'on') return work;
+  // Reading the file's audio can take minutes: past the deadline the subtitle
+  // goes out as it was, and the work carries on so a later ask finds it done.
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), ON_REQUEST_MS);
+    timer.unref?.();
+  });
+  try {
+    const answer = await Promise.race([work, late]);
+    if (answer) return answer;
+  } finally {
+    clearTimeout(timer);
+  }
+  return { ...original, synced: false };
 }
 
 /**
@@ -783,9 +812,14 @@ export async function judgeToFile(
         ).plan;
         if (plan) {
           by = 'words';
-          await englishTimings()
-            .set(link.fileKey, movedBy(timed.spans, plan), REFERENCE_TTL_S)
+          // Kept as English timings only for a subtitle listed as English.
+          const listed = await listedSubtitles()
+            .get(link.fileKey)
             .catch(() => undefined);
+          if (listed?.some((l) => l.english && l.url === link.subtitleUrl))
+            await englishTimings()
+              .set(link.fileKey, movedBy(timed.spans, plan), REFERENCE_TTL_S)
+              .catch(() => undefined);
         }
       }
       // Words of another language than the speech: time it by an English

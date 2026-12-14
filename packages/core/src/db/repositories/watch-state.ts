@@ -1154,7 +1154,7 @@ export class WatchStateRepository {
       sql`SELECT item_key FROM watch_state WHERE ${candidates}`
     );
     const stale = rows.map((r) => r.item_key).filter((k) => !listed.has(k));
-    reset?.push(...stale);
+    if (reset) for (const key of stale) reset.push(key);
     let cleared = 0;
     for (let i = 0; i < stale.length; i += CHUNK) {
       const res = await db.exec(

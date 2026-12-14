@@ -64,10 +64,15 @@ RUN pnpm install --prod --frozen-lockfile
 
 # onnxruntime (subtitle sync by speech) ships every platform's library: keep this one's.
 RUN arch="$(node -p process.arch)" \
+  && found=0 \
   && for d in node_modules/.pnpm/onnxruntime-node@*/node_modules/onnxruntime-node/bin/napi-v*; do \
-    find "$d" -mindepth 1 -maxdepth 1 ! -name linux -exec rm -rf {} + ; \
-    find "$d/linux" -mindepth 1 -maxdepth 1 ! -name "$arch" -exec rm -rf {} + ; \
-  done
+    [ -d "$d" ] || continue ; \
+    found=1 ; \
+    find "$d" -mindepth 1 -maxdepth 1 ! -name linux -exec rm -rf {} + || exit 1 ; \
+    [ -d "$d/linux" ] || continue ; \
+    find "$d/linux" -mindepth 1 -maxdepth 1 ! -name "$arch" -exec rm -rf {} + || exit 1 ; \
+  done \
+  && { [ "$found" = 1 ] || echo "onnxruntime-node binaries not found: nothing pruned" >&2 ; }
 
 
 FROM builder AS runtime
@@ -155,7 +160,7 @@ RUN apt-get update \
   && cp /usr/lib/*/libmimalloc.so.2 /usr/local/lib/libmimalloc.so.2
 
 # zlib is linked statically: the runtime image has no libz.
-FROM debian:12-slim AS ffprobe
+FROM debian:12-slim AS ffmpeg-tools
 ARG FFMPEG_VERSION=8.1.3
 ARG FFMPEG_SHA256=7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3
 RUN apt-get update \
@@ -191,8 +196,11 @@ RUN apt-get update \
 WORKDIR /out
 RUN curl -fsSL -o /tmp/model.tar.bz2 "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/${PARAKEET}.tar.bz2" \
   && echo "${PARAKEET_SHA256}  /tmp/model.tar.bz2" | sha256sum -c - \
-  && tar -xjf /tmp/model.tar.bz2 --strip-components=2 -C /out "./${PARAKEET}/model.int8.onnx" "./${PARAKEET}/tokens.txt" \
-  && rm /tmp/model.tar.bz2
+  && mkdir /tmp/model \
+  && tar -xjf /tmp/model.tar.bz2 -C /tmp/model \
+  && find /tmp/model -type f \( -name model.int8.onnx -o -name tokens.txt \) -exec mv -t /out {} + \
+  && test -s /out/model.int8.onnx && test -s /out/tokens.txt \
+  && rm -rf /tmp/model /tmp/model.tar.bz2
 
 FROM gcr.io/distroless/nodejs24-debian13 AS production
 
@@ -207,8 +215,8 @@ COPY --from=busybox:1.37.0-uclibc /bin/wget /bin/wget
 COPY --from=busybox:1.37.0-uclibc /bin/sh /bin/sh
 COPY --from=mimalloc /usr/local/lib/libmimalloc.so.2 /usr/local/lib/libmimalloc.so.2
 ENV LD_PRELOAD=/usr/local/lib/libmimalloc.so.2
-COPY --from=ffprobe /src/ffprobe /usr/local/bin/ffprobe
-COPY --from=ffprobe /src/ffmpeg /usr/local/bin/ffmpeg
+COPY --from=ffmpeg-tools /src/ffprobe /usr/local/bin/ffprobe
+COPY --from=ffmpeg-tools /src/ffmpeg /usr/local/bin/ffmpeg
 COPY --from=impersonate /impersonate /usr/local/bin/impersonate
 COPY --from=engine /out/bin/aiostreams-engine /usr/local/bin/aiostreams-engine
 ENV NODE_OPTIONS="--max-semi-space-size=8 --expose-gc"

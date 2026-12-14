@@ -824,6 +824,30 @@ const SOURCE_FLAGS = {
   HasSegments: false,
 };
 
+/**
+ * Marks a playback link as this server's own read, so the playback route
+ * records no play or opening for it. Not signed: a client adding it only
+ * stops its own plays being recorded, and the files it can reach are its own.
+ */
+export function withSubsyncRead(url: string): string {
+  try {
+    const u = new URL(url);
+    u.searchParams.set(constants.SUBSYNC_READ_MARKER, '1');
+    return u.toString();
+  } catch {
+    return url;
+  }
+}
+
+/**
+ * Whether a play tag from a query string has the shape `userId.itemId`. A tag
+ * only files a play under that key, so it is not signed: a wrong one records
+ * nothing useful, and the ids are 128-bit, so another profile's cannot be guessed.
+ */
+export function isPlayTag(tag: unknown): tag is string {
+  return typeof tag === 'string' && /^[\w-]{1,64}\.[\w-]{1,64}$/.test(tag);
+}
+
 export function buildMediaSource(
   record: MediaSourceRecord,
   opts: MediaSourceBuildOptions

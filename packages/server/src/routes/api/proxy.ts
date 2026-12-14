@@ -26,6 +26,8 @@ import {
   PLAYBACK_PATH_PREFIX,
   withPlayPath,
   withPlayTag,
+  withSubsyncRead,
+  isPlayTag,
   onProxiedPlay,
 } from '@aiostreams/core';
 import { z } from 'zod';
@@ -420,16 +422,9 @@ router.all(
       // And whose play it is, or that it is this server's own read.
       if (currentUrl.includes(PLAYBACK_PATH_PREFIX)) {
         const tag = req.query[constants.PLAY_TAG_MARKER];
-        if (typeof tag === 'string') currentUrl = withPlayTag(currentUrl, tag);
-        if (req.query[constants.SUBSYNC_READ_MARKER]) {
-          try {
-            const u = new URL(currentUrl);
-            u.searchParams.set(constants.SUBSYNC_READ_MARKER, '1');
-            currentUrl = u.toString();
-          } catch {
-            // Kept as it was.
-          }
-        }
+        if (isPlayTag(tag)) currentUrl = withPlayTag(currentUrl, tag);
+        if (req.query[constants.SUBSYNC_READ_MARKER])
+          currentUrl = withSubsyncRead(currentUrl);
       }
 
       let redirectCount = 0;

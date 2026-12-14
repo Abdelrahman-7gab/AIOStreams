@@ -27,4 +27,35 @@ describe('decodeSubtitleBytes', () => {
   it('falls back to Western for an unknown language', () => {
     assert.equal(decodeSubtitleBytes(Uint8Array.from([0x68, 0xe9]), ''), 'hé');
   });
+  it('does not trip on a label that names an Object property', () => {
+    for (const label of ['constructor', '__proto__', 'toString'])
+      assert.equal(
+        decodeSubtitleBytes(Uint8Array.from([0x68, 0xe9]), label),
+        'hé'
+      );
+  });
+  it('reads CJK legacy code pages and Cyrillic Serbian', () => {
+    // "你好" in GBK, "こんにちは" in Shift_JIS, "안녕" in EUC-KR, "да" in 1251.
+    assert.equal(
+      decodeSubtitleBytes(Uint8Array.from([0xc4, 0xe3, 0xba, 0xc3]), 'zh'),
+      '你好'
+    );
+    assert.equal(
+      decodeSubtitleBytes(
+        Uint8Array.from([
+          0x82, 0xb1, 0x82, 0xf1, 0x82, 0xc9, 0x82, 0xbf, 0x82, 0xcd,
+        ]),
+        'jpn'
+      ),
+      'こんにちは'
+    );
+    assert.equal(
+      decodeSubtitleBytes(Uint8Array.from([0xbe, 0xc8, 0xb3, 0xe7]), 'ko'),
+      '안녕'
+    );
+    assert.equal(
+      decodeSubtitleBytes(Uint8Array.from([0x9a, 0xe8]), 'srp'),
+      'šč'
+    );
+  });
 });

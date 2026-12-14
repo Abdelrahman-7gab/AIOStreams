@@ -1052,7 +1052,7 @@ export async function announceImport(
     const rows = announcedRows(present, changed, gone);
     if (rows.length) getWatchStateProvider().announce(scope, rows);
   } catch (error) {
-    logger.debug(
+    logger.warn(
       { err: error instanceof Error ? error.message : String(error) },
       'failed to push imported watch state'
     );

@@ -14,8 +14,10 @@ import { markSubtitleBroken } from '../jellyfin/brokenSubtitles.js';
 const logger = createLogger('server');
 const router: Router = Router();
 
-/** How long a subtitle waits for its file's link to finish loading. */
+/** How long a subtitle waits, from its request, for its file's link to finish loading. */
 const LOADING_WAIT_MS = 8_000;
+/** How long a player keeps a subtitle timed to a file that is settled. */
+const SETTLED_CACHE_S = 300;
 
 interface SubsyncParams {
   token: string;
@@ -28,19 +30,22 @@ interface SubsyncParams {
  */
 async function linkForPlayed(
   token: string,
-  link: SyncLink
-): Promise<{ token: string; link: SyncLink }> {
+  link: SyncLink,
+  startedAt: number
+): Promise<{ token: string; link: SyncLink; loading: boolean }> {
   const clicked = parsePlaybackUrl(link.fileUrl);
-  if (!clicked) return { token, link };
+  if (!clicked) return { token, link, loading: false };
   const seen = playedForClick(clicked.metadataId, clicked.filename);
-  // Its link still loading: what it serves decides, if it says in time.
+  // Its link still loading: what it serves decides, if it says in time
+  // (nothing loading: no wait).
   const played = seen
-    ? await settled(seen, Date.now() + LOADING_WAIT_MS, () =>
+    ? await settled(seen, startedAt + LOADING_WAIT_MS, () =>
         playedForClick(clicked.metadataId, clicked.filename)
       )
     : undefined;
+  const loading = !!played?.loading;
   if (!played?.url || !played.filename || played.filename === clicked.filename)
-    return { token, link };
+    return { token, link, loading };
   const made = await createSyncLink(link.subtitleUrl, {
     url: played.url,
     filename: played.filename,
@@ -49,7 +54,7 @@ async function linkForPlayed(
     { clicked: clicked.filename, played: played.filename },
     'subtitle timed to the file failover played, not the one clicked'
   );
-  return made;
+  return { ...made, loading };
 }
 
 /**
@@ -60,6 +65,7 @@ async function linkForPlayed(
 router.get(
   '/:token.:ext',
   async (req: Request<SubsyncParams>, res: Response) => {
+    const startedAt = Date.now();
     const found = await getSyncLink(req.params.token);
     if (!found) {
       res.status(404).send('This subtitle link has expired.');
@@ -67,7 +73,7 @@ router.get(
     }
     let link = found;
     try {
-      const timed = await linkForPlayed(req.params.token, found);
+      const timed = await linkForPlayed(req.params.token, found, startedAt);
       link = timed.link;
       const answer = await syncedSubtitle(timed.token, link);
       // Hidden from every list from now on, Stremio's and the TV app's.
@@ -78,9 +84,14 @@ router.get(
         );
       res.setHeader('Content-Type', answer.contentType);
       res.setHeader('X-Subtitle-Synced', answer.synced ? 'yes' : 'no');
-      // The same address can be timed to another file once failover says
-      // which one plays, so a player keeps no copy of it.
-      res.setHeader('Cache-Control', 'no-store');
+      // A file still loading, or timings not there yet: the same address can be
+      // timed to another file later, so a player keeps no copy. Otherwise briefly.
+      res.setHeader(
+        'Cache-Control',
+        timed.loading || !answer.synced
+          ? 'no-store'
+          : `private, max-age=${SETTLED_CACHE_S}`
+      );
       res.status(200).send(answer.body);
     } catch (error) {
       logger.warn(

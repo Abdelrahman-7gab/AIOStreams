@@ -25,14 +25,23 @@ const MIN_LEAD = 1.6;
 /** Lines starting or ending this close together start or end together. */
 const EDGE_MS = 150;
 const MIN_EDGE_LEAD = 2;
-const AGREE_MS = 300;
+/** Shared with the speech and word plans: the sample rate of the audio read. */
+export const SAMPLE_RATE = 16_000;
+/** Releases differ by an intro or a recap, not more: the widest shift looked for. */
+export const WHOLE_LIMIT_MS = 120_000;
+/** How close stretches must agree, and how many must (one more for a frame-rate change). */
+export const AGREE_MS = 300;
+export const MIN_AGREE = 3;
+export const MIN_AGREE_RESCALED = 4;
+/** How far past the file's end a retimed subtitle may run. */
+export const PAST_END_MS = 30_000;
 
 const FILM = 24000 / 1001;
 /**
  * Film played at the PAL rate and back, from 23.976 or 24 fps, and 24 fps
  * against NTSC's 23.976, which drifts a second every quarter hour.
  */
-export const RATIOS = [
+export const RATIOS: readonly number[] = Object.freeze([
   1,
   25 / FILM,
   FILM / 25,
@@ -40,7 +49,7 @@ export const RATIOS = [
   24 / 25,
   1001 / 1000,
   1000 / 1001,
-];
+]);
 
 /** The speech in `lines`, in order, with overlapping lines joined. */
 function speech(lines: Span[], ratio = 1): Span[] {

@@ -40,6 +40,11 @@ const deviceVersionKey = (
   videoId: string
 ) => `${scope.uuid}|${scope.profile}|${deviceId}|${videoId}`;
 
+/** What was last written per device and video, so check-ins don't write each time. */
+const lastWritten = new Map<string, { mediaSourceId: string; at: number }>();
+const MAX_WRITTEN = 2000;
+const REWRITE_MS = 3600_000;
+
 function rememberDeviceVersion(
   scope: WatchScope,
   deviceId: string | null | undefined,
@@ -48,12 +53,17 @@ function rememberDeviceVersion(
   at: number
 ): void {
   if (!deviceId || !videoId || !mediaSourceId) return;
+  const key = deviceVersionKey(scope, deviceId, videoId);
+  // Only when the version changes, else at most once an hour.
+  const done = lastWritten.get(key);
+  if (done && done.mediaSourceId === mediaSourceId && at - done.at < REWRITE_MS)
+    return;
+  lastWritten.delete(key);
+  lastWritten.set(key, { mediaSourceId, at });
+  if (lastWritten.size > MAX_WRITTEN)
+    lastWritten.delete(lastWritten.keys().next().value!);
   void deviceVersions()
-    .set(
-      deviceVersionKey(scope, deviceId, videoId),
-      { mediaSourceId, at },
-      FOREVER_S
-    )
+    .set(key, { mediaSourceId, at }, FOREVER_S)
     .catch(() => undefined);
 }
 

@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import {
   APIError,
   constants,
+  isPlayTag,
   createLogger,
   createProxy,
   DebridError,
@@ -108,8 +109,7 @@ router.get(
       // for it, and a later open (a version switch) replaces it. Not this
       // server reading the file itself.
       const tagParam = req.query[constants.PLAY_TAG_MARKER];
-      const tag =
-        typeof tagParam === 'string' && tagParam ? tagParam : undefined;
+      const tag = isPlayTag(tagParam) ? tagParam : undefined;
       const openedAt = Date.now();
       let openLogged = false;
       if (!req.query[constants.SUBSYNC_READ_MARKER]) {
@@ -211,7 +211,7 @@ router.get(
         ): FailoverAttempt['resolve'] =>
         async (signal) => {
           const url = await resolve(signal);
-          if (url) servedFile.set(url, file);
+          if (url && !servedFile.has(url)) servedFile.set(url, file);
           return url;
         };
 
@@ -357,7 +357,11 @@ router.get(
             'a playback link loaded'
           );
         // Once per change: a player opens its link many times in one play.
-        if (file?.filename !== filename && before?.filename !== file?.filename)
+        if (
+          file &&
+          file.filename !== filename &&
+          before?.filename !== file.filename
+        )
           logger.info(
             {
               clicked: filename,

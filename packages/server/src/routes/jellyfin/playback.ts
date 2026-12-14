@@ -330,6 +330,7 @@ async function playbackInfo(req: Request, res: Response) {
     );
   const target = loc.requestedMsid ?? offered[0].msid;
   const tracks = await trackPreferences(loc.ctx);
+  const playing = isPlaying(req, loc);
   if (bodyOf(req).SkipSubtitles !== true) {
     await enrichSourceSubtitles(loc.ctx, memo, target);
     const record = memo.sources.find((s) => s.msid === target);
@@ -337,7 +338,6 @@ async function playbackInfo(req: Request, res: Response) {
       ? translationToMake(record, tracks.subtitleLanguages)
       : undefined;
     // Only for a play, not a listing client browsing: both cost real work.
-    const playing = isPlaying(req, loc);
     if (made && playing) startTranslation(made.url, made.lang);
     // Its own subtitle (else its speech) read now, ready when subtitles are asked for.
     if (
@@ -358,7 +358,9 @@ async function playbackInfo(req: Request, res: Response) {
           tracks.subtitleLanguages,
           memo.titleMetadata?.originalLanguage
         ),
-      }).catch(() => undefined);
+      }).catch((error) =>
+        logger.debug({ err: error }, 'could not prepare the file for sync')
+      );
       void rememberSubtitles(
         file,
         record.subtitles
@@ -367,10 +369,12 @@ async function playbackInfo(req: Request, res: Response) {
             url: s.url,
             english: subtitleLanguage(s.lang).code === 'eng',
           }))
-      ).catch(() => undefined);
+      ).catch((error) =>
+        logger.debug({ err: error }, 'could not remember the file subtitles')
+      );
     }
     if (record)
-      logger.info(
+      logger.debug(
         {
           item: memo.videoId,
           file: record.filename,
@@ -391,9 +395,7 @@ async function playbackInfo(req: Request, res: Response) {
         'subtitles for a play'
       );
   }
-  await applyProbedMediaInfo(loc.ctx, memo, target, {
-    playing: isPlaying(req, loc),
-  });
+  await applyProbedMediaInfo(loc.ctx, memo, target, { playing });
   const sources = mediaSourcesFrom(req, loc.ctx, memo, {
     firstId: named?.msid ?? loc.itemId,
     tracks,

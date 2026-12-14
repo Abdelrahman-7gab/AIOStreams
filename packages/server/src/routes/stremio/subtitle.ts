@@ -93,7 +93,12 @@ async function syncLinks(
       url: c.link.subtitleUrl,
       english: !!c.lang && subtitleLanguage(c.lang).code === 'eng',
     }))
-  ).catch(() => undefined);
+  ).catch((error) =>
+    logger.debug(
+      { err: error instanceof Error ? error.message : String(error) },
+      'could not remember the subtitles of a file'
+    )
+  );
 
   // Players pick the first subtitle in their language, so the ones known to
   // match the file go first, the ones that matched nothing after the rest,

@@ -315,7 +315,7 @@ export function convertSubtitle(
 }
 
 /** Windows code pages subtitle files commonly use, by language (ISO 639-1 and -2). */
-const LEGACY_CODEPAGE: Record<string, string> = {};
+const LEGACY_CODEPAGE: Record<string, string> = Object.create(null);
 for (const [cp, langs] of [
   ['windows-1256', 'ar ara fa per fas ur urd'],
   ['windows-1255', 'he heb'],
@@ -324,11 +324,15 @@ for (const [cp, langs] of [
   ['windows-1251', 'ru rus uk ukr bg bul mk mac mkd be bel'],
   [
     'windows-1250',
+    // Serbian subtitles are mostly in Latin script.
     'pl pol cs cze ces sk slo slk hu hun ro rum ron sl slv hr hrv bs bos sr srp',
   ],
   ['windows-1257', 'et est lv lav lt lit'],
   ['windows-1258', 'vi vie'],
   ['windows-874', 'th tha'],
+  ['gbk', 'zh chi zho'],
+  ['shift_jis', 'ja jpn'],
+  ['euc-kr', 'ko kor'],
 ] as const)
   for (const l of langs.split(' ')) LEGACY_CODEPAGE[l] = cp;
 
@@ -347,9 +351,18 @@ export function decodeSubtitleBytes(bytes: Uint8Array, lang = ''): string {
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   } catch {
     // Addons label tracks "ar", "Arabic" or SubMaker's "Make Arabic": resolved to a code first.
-    const code = subtitleLanguage(lang).code ?? lang;
+    let code = lang;
+    try {
+      code = subtitleLanguage(lang).code ?? lang;
+    } catch {
+      // A label that names an Object property trips the lookup: used as it is.
+    }
     const l = code.trim().toLowerCase().split(/[-_]/)[0];
     // ponytail: language decides the code page; an unlabelled track falls back to Western (1252).
-    return new TextDecoder(LEGACY_CODEPAGE[l] ?? 'windows-1252').decode(bytes);
+    // Traditional Chinese is Big5; plain "zh" is read as GBK.
+    const big5 = l === 'zh' && /tw|hk|hant|big5|traditional/i.test(lang);
+    return new TextDecoder(
+      big5 ? 'big5' : (LEGACY_CODEPAGE[l] ?? 'windows-1252')
+    ).decode(bytes);
   }
 }

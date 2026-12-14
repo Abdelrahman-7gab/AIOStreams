@@ -155,3 +155,22 @@ describe('withPlayTag', () => {
     assert.equal(withPlayTag(PLAYBACK, undefined), PLAYBACK);
   });
 });
+
+describe('played file limits', () => {
+  beforeEach(() => forgetPlayed());
+
+  it('keeps a file still loading when the map is full', async () => {
+    const where = (n: number) => ({
+      metadataId: `tt${n}`,
+      clickedFilename: 'a.mkv',
+    });
+    const first = noteOpening(where(0));
+    for (let i = 1; i < 5200; i++) notePlayed(where(i), { at: Date.now() });
+    first.done({ filename: 'served.mkv' });
+    const got = playedForClick('tt0', 'a.mkv');
+    assert.equal(got?.filename, 'served.mkv');
+    // Newer entries survive; the oldest finished ones went.
+    assert.ok(playedForClick('tt5199', 'a.mkv'));
+    assert.equal(playedForClick('tt1', 'a.mkv'), undefined);
+  });
+});

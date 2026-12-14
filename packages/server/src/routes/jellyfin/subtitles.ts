@@ -50,8 +50,9 @@ const MAX_CACHED_BYTES = 512 * 1024;
  */
 const RETIME_BUDGET_MS = 16_000;
 /**
- * The whole request stays under the TV app's 20 s subtitle limit: a
- * translation's wait (17 s) leaves the retime what is left of 18 s.
+ * The whole request stays under the TV app's 20 s subtitle limit: every wait
+ * (the file playing, its loading, a translation, the retime, a fetch) gets
+ * only what is left of 18 s from the request's start.
  */
 const REQUEST_LIMIT_MS = 18_000;
 
@@ -65,18 +66,22 @@ function formatOf(raw: string): SubtitleFormat {
 
 async function fetchSubtitle(
   url: string,
-  lang: string
+  lang: string,
+  // Only a request for the subtitle itself hides it: a translation still being
+  // made can answer 404 while the addon is not ready.
+  markGone: boolean,
+  timeoutMs = FETCH_TIMEOUT_MS
 ): Promise<{ raw: string; cacheable: boolean } | null> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, {
       signal: controller.signal,
       redirect: 'follow',
     });
     if (!res.ok) {
-      // Gone for good: hidden from every list from now on.
-      if (res.status === 404 || res.status === 410)
+      // Gone: hidden from every list for a while.
+      if (markGone && (res.status === 404 || res.status === 410))
         void markSubtitleBroken(url, `HTTP ${res.status}`);
       return null;
     }
@@ -112,18 +117,33 @@ const TRANSLATION_KEEP_MS = 15 * 60_000;
  * finished a 1,000-line episode in 10 s.
  */
 const TRANSLATION_WAIT_MS = 17_000;
+/** Translations kept at once, running or finished. */
+const MAX_TRANSLATIONS = 20;
 const translations = new Map<string, Promise<string | null>>();
+const finishedTranslations = new Set<string>();
+
+/** Room for one more: the oldest finished one goes first; false when all are still running. */
+function makeRoomForTranslation(): boolean {
+  if (translations.size < MAX_TRANSLATIONS) return true;
+  for (const url of translations.keys()) {
+    if (!finishedTranslations.has(url)) continue;
+    translations.delete(url);
+    finishedTranslations.delete(url);
+    return true;
+  }
+  return false;
+}
 
 /**
  * Starts a machine translation the user is about to open: asks for it until the
  * addon has made all of it, keeping the finished subtitle for its request.
  */
 export function startTranslation(url: string, lang: string): void {
-  if (translations.has(url)) return;
+  if (translations.has(url) || !makeRoomForTranslation()) return;
   const job = (async () => {
     const until = Date.now() + TRANSLATION_GIVE_UP_MS;
     while (Date.now() < until) {
-      const fetched = await fetchSubtitle(url, lang);
+      const fetched = await fetchSubtitle(url, lang, false);
       if (fetched && !translationInProgress(fetched.raw)) {
         const failure = subtitleFailureOf(fetched.raw);
         if (failure === 'permanent') return null;
@@ -138,7 +158,11 @@ export function startTranslation(url: string, lang: string): void {
   logger.info('started a machine translation ahead of its subtitle request');
   void job.then((raw) => {
     logger.info({ done: raw !== null }, 'machine translation ahead ended');
-    setTimeout(() => translations.delete(url), TRANSLATION_KEEP_MS).unref();
+    finishedTranslations.add(url);
+    setTimeout(() => {
+      translations.delete(url);
+      finishedTranslations.delete(url);
+    }, TRANSLATION_KEEP_MS).unref();
   });
 }
 
@@ -150,6 +174,9 @@ interface PlayingFile {
 
 /** How long a subtitle waits, from its request, for a link still loading: the TV app gives up near 20 s, and retiming takes a few. */
 const LOADING_WAIT_MS = 12_000;
+/** How long a subtitle waits for a link to be opened, when the item has several versions. */
+const PLAYING_WAIT_MS = 3_000;
+const PLAYING_POLL_MS = 250;
 
 /**
  * The file this profile plays: what the last link it opened for this item
@@ -158,6 +185,7 @@ const LOADING_WAIT_MS = 12_000;
  * and its playback reports are no better. Waits up to 3 s for that link when
  * the item has several versions, as a subtitle can be asked for first; and for
  * a link still loading, until it says what it served (else the file clicked).
+ * No wait goes past the deadline, or on once the client is gone.
  */
 async function playingFile<T extends PlayingFile & { msid: string }>(
   userId: string,
@@ -166,6 +194,8 @@ async function playingFile<T extends PlayingFile & { msid: string }>(
   sources: T[],
   asked: T,
   startedAt: number,
+  deadline: number,
+  gone: () => boolean,
   reported: () => Promise<{ file: PlayingFile; at: number } | undefined>
 ): Promise<{ file: PlayingFile; by: string }> {
   const tag = playTagFor(userId, memoItemId);
@@ -186,7 +216,11 @@ async function playingFile<T extends PlayingFile & { msid: string }>(
     by: string
   ) => {
     if (!played.loading) return { file: fileOf(played), by };
-    const now = await settled(played, startedAt + LOADING_WAIT_MS, again);
+    const now = await settled(
+      played,
+      Math.min(startedAt + LOADING_WAIT_MS, deadline),
+      again
+    );
     return {
       file: fileOf(now),
       by: now.loading
@@ -198,7 +232,10 @@ async function playingFile<T extends PlayingFile & { msid: string }>(
   // version and replays through its own proxy (the TV app) never reopens the
   // server's link, but its reports name what it plays.
   const report = sources.length > 1 ? await reported() : undefined;
-  const until = Date.now() + (sources.length > 1 ? 3000 : 0);
+  const until = Math.min(
+    Date.now() + (sources.length > 1 ? PLAYING_WAIT_MS : 0),
+    deadline
+  );
   for (;;) {
     const mine = playedFor(tag);
     // A link opened since the report wins: a version switched to.
@@ -211,16 +248,21 @@ async function playingFile<T extends PlayingFile & { msid: string }>(
       const streamed = streamedOf(userId, locItemId, sources);
       if (streamed) return { file: streamed, by: 'stream route' };
     }
-    if (Date.now() >= until)
+    if (Date.now() >= until || gone())
       return report
         ? { file: report.file, by: 'device report' }
         : { file: asked, by: 'asked' };
-    await new Promise((r) => setTimeout(r, 250));
+    await new Promise((r) => setTimeout(r, PLAYING_POLL_MS));
   }
 }
 
 async function subtitleHandler(req: Request, res: Response) {
   const startedAt = Date.now();
+  const deadline = startedAt + REQUEST_LIMIT_MS;
+  const timeLeft = () => Math.max(0, deadline - Date.now());
+  // The client gave up (the TV app does at about 20 s): nothing left to wait for.
+  let gone = false;
+  res.once('close', () => (gone = true));
   const msid = param(req, 'mediaSourceId').replace(/-/g, '').toLowerCase();
   const loc = await locate(req, param(req, 'itemId'), {
     hintMsid: msid,
@@ -253,6 +295,8 @@ async function subtitleHandler(req: Request, res: Response) {
     memo.sources,
     source,
     startedAt,
+    deadline,
+    () => gone,
     async () => {
       const deviceId = readToken(loc.ctx.token)?.d ?? loc.ctx.client.deviceId;
       if (!deviceId || deviceId === 'unknown' || !memo.videoId)
@@ -286,7 +330,7 @@ async function subtitleHandler(req: Request, res: Response) {
       : 'subtitle timed to the version asked for'
   );
   const sync =
-    subtitleSyncEnabled() && playing && (playing.filename || playing.size)
+    subtitleSyncEnabled() && (playing.filename || playing.size)
       ? await createSyncLink(track.url, {
           url: playing.url,
           filename: playing.filename,
@@ -301,11 +345,17 @@ async function subtitleHandler(req: Request, res: Response) {
     if (isMadeTranslation(track)) startTranslation(track.url, track.lang);
     const started = translations.get(track.url);
     const made = started
-      ? await withinBudget(started, TRANSLATION_WAIT_MS)
+      ? await withinBudget(started, Math.min(TRANSLATION_WAIT_MS, timeLeft()))
       : null;
     const fetched = made
       ? { raw: made, cacheable: true }
-      : await fetchSubtitle(track.url, track.lang);
+      : await fetchSubtitle(
+          track.url,
+          track.lang,
+          true,
+          // Never none: a request with no time left still gets its answer.
+          Math.min(FETCH_TIMEOUT_MS, Math.max(timeLeft(), 1000))
+        );
     if (!fetched) {
       res.status(502).end();
       return;
@@ -332,10 +382,7 @@ async function subtitleHandler(req: Request, res: Response) {
       });
       // Too little time left (a translation that finished late): served as
       // fetched, the retime finishing in the background for the next request.
-      const budget = Math.min(
-        RETIME_BUDGET_MS,
-        REQUEST_LIMIT_MS - (Date.now() - startedAt)
-      );
+      const budget = Math.min(RETIME_BUDGET_MS, timeLeft());
       const done = budget >= 1000 ? await withinBudget(work, budget) : null;
       // null: still running past the budget; undefined: it failed.
       if (done === null) timedOut = true;
@@ -353,7 +400,7 @@ async function subtitleHandler(req: Request, res: Response) {
     logger.info(
       {
         item: memo.videoId,
-        file: playing?.filename,
+        file: playing.filename,
         track: subtitleLogId(track.url),
         lang: track.lang,
         aheadTranslation,

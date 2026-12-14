@@ -1,18 +1,37 @@
 import { createHash } from 'node:crypto';
-/** sha256 of each broken subtitle's URL (the URL itself can carry an addon's config). */
-const broken = new Set<string>();
+
+/** How long a subtitle stays hidden; after that it is looked at again. */
+export const BROKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** sha256 of each broken subtitle's URL (the URL itself can carry an addon's config), and when it was marked. */
+const broken = new Map<string, number>();
 
 export const brokenSubtitleKey = (url: string) =>
   createHash('sha256').update(url).digest('hex');
 
-export function isBrokenSubtitle(url: string): boolean {
-  return broken.size > 0 && broken.has(brokenSubtitleKey(url));
+const expired = (at: number, now: number) => now - at >= BROKEN_TTL_MS;
+
+export function isBrokenSubtitle(url: string, now = Date.now()): boolean {
+  if (broken.size === 0) return false;
+  const key = brokenSubtitleKey(url);
+  const at = broken.get(key);
+  if (at === undefined) return false;
+  if (!expired(at, now)) return true;
+  broken.delete(key);
+  return false;
 }
 
-/** Remembered as broken (the server stores it); true when it is new. */
-export function rememberBrokenSubtitle(key: string): boolean {
-  if (broken.has(key)) return false;
-  broken.add(key);
+/** Remembered as broken (the server stores it); true when it is new or its mark had run out. */
+export function rememberBrokenSubtitle(
+  key: string,
+  at = Date.now(),
+  now = Date.now()
+): boolean {
+  const had = broken.get(key);
+  if (had !== undefined && !expired(had, now)) return false;
+  // A stored mark that has run out is not loaded back.
+  if (expired(at, now)) return false;
+  broken.set(key, at);
   return true;
 }
 
@@ -33,6 +52,16 @@ const IN_PROGRESS = /--> 04:00:00,000\r?\nTRANSLATION IN PROGRESS/;
 /** A machine translation the addon is still making; asked again later, it has more. */
 export const translationInProgress = (text: string) => IN_PROGRESS.test(text);
 
+// A stand-in is a few cues, one running to 4 hours; a real subtitle with many
+// lines is never one, whatever it says.
+const MAX_STAND_IN_CHARS = 2000;
+const MAX_STAND_IN_CUES = 4;
+const TIMING_LINE = /^\s*\d{1,2}:\d{2}:\d{2}[,.]\d{3}\s+-->/gm;
+const looksLikeStandIn = (text: string) =>
+  text.length <= MAX_STAND_IN_CHARS &&
+  /--> 04:00:00,000/.test(text) &&
+  (text.match(TIMING_LINE)?.length ?? 0) <= MAX_STAND_IN_CUES;
+
 /**
  * Whether a downloaded subtitle is an addon's stand-in for a failure:
  * 'permanent' (the file is broken or gone), 'temporary', or null (a real subtitle).
@@ -43,6 +72,6 @@ export function subtitleFailureOf(
   // ponytail: SubMaker's English wording; a stand-in in another UI language is served as it is.
   // Checked first: its loading subtitle carries the stand-in's note too.
   if (translationInProgress(text)) return 'temporary';
-  if (text.length > 4000 || !SUBMAKER_STAND_IN.test(text)) return null;
+  if (!looksLikeStandIn(text) || !SUBMAKER_STAND_IN.test(text)) return null;
   return FOR_NOW.test(text) ? 'temporary' : 'permanent';
 }

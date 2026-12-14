@@ -201,7 +201,9 @@ const reported = new Map<string, string>();
 function noteReported(userId: string, rawId: string, msid: string) {
   const key = `${userId}|${rawId.replace(/-/g, '').toLowerCase()}`;
   if (reported.get(key) === msid) return;
-  if (reported.size > 5000) reported.clear();
+  // Oldest first out; a changed version is re-inserted as the newest.
+  reported.delete(key);
+  while (reported.size >= 5000) reported.delete(reported.keys().next().value!);
   reported.set(key, msid);
   reportLogger.info(
     { item: rawId, reported: msid },

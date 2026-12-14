@@ -1,6 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BROKEN_TTL_MS,
+  brokenSubtitleKey,
+  forgetBrokenSubtitle,
+  isBrokenSubtitle,
+  rememberBrokenSubtitle,
   subtitleFailureOf,
   translationInProgress,
 } from './broken-subtitles.js';
@@ -73,6 +78,60 @@ describe('subtitleFailureOf', () => {
       ),
       null
     );
+  });
+});
+
+describe('a stand-in is told apart by its shape', () => {
+  it('a short real subtitle with many lines is never a stand-in', () => {
+    const cues = Array.from(
+      { length: 30 },
+      (_, i) =>
+        `${i + 1}\n00:00:${String(i).padStart(2, '0')},000 --> 00:00:${String(i).padStart(2, '0')},900\nDownload failed unexpectedly`
+    ).join('\n\n');
+    assert.ok(cues.length < 2000);
+    assert.equal(subtitleFailureOf(cues), null);
+  });
+  it('a short subtitle without a cue running to 4 hours is not a stand-in', () => {
+    assert.equal(
+      subtitleFailureOf(
+        '1\n00:00:01,000 --> 00:00:03,000\nTry a different subtitle or provider.\n'
+      ),
+      null
+    );
+  });
+});
+
+describe('a broken mark', () => {
+  const url = 'https://addon.example/sub/expiry.srt';
+  const key = brokenSubtitleKey(url);
+  it('hides the subtitle, once', () => {
+    assert.equal(rememberBrokenSubtitle(key), true);
+    assert.equal(rememberBrokenSubtitle(key), false);
+    assert.equal(isBrokenSubtitle(url), true);
+    forgetBrokenSubtitle(key);
+  });
+  it('runs out after its time, and the subtitle is looked at again', () => {
+    const marked = Date.now();
+    assert.equal(rememberBrokenSubtitle(key, marked, marked), true);
+    assert.equal(isBrokenSubtitle(url, marked + BROKEN_TTL_MS - 1000), true);
+    assert.equal(isBrokenSubtitle(url, marked + BROKEN_TTL_MS), false);
+    // marked again after it ran out
+    const later = marked + BROKEN_TTL_MS;
+    assert.equal(rememberBrokenSubtitle(key, later, later), true);
+    assert.equal(isBrokenSubtitle(url, later + 1000), true);
+    forgetBrokenSubtitle(key);
+  });
+  it('a stored mark that has run out is not loaded', () => {
+    const old = Date.now() - BROKEN_TTL_MS - 1;
+    assert.equal(rememberBrokenSubtitle(key, old), false);
+    assert.equal(isBrokenSubtitle(url), false);
+  });
+  it('forgotten, it can be remembered again', () => {
+    assert.equal(rememberBrokenSubtitle(key), true);
+    forgetBrokenSubtitle(key);
+    assert.equal(isBrokenSubtitle(url), false);
+    assert.equal(rememberBrokenSubtitle(key), true);
+    forgetBrokenSubtitle(key);
   });
 });
 

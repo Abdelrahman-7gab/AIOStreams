@@ -3,7 +3,16 @@ import { fileURLToPath } from 'node:url';
 import { appConfig } from '../utils/index.js';
 import { withLoopbackUrl } from '../media-info/loopback.js';
 import { httpReader } from '../media-info/readers.js';
-import { alignSubtitles, type Span } from './align.js';
+import {
+  AGREE_MS,
+  alignSubtitles,
+  MIN_AGREE,
+  MIN_AGREE_RESCALED,
+  PAST_END_MS,
+  SAMPLE_RATE as RATE,
+  WHOLE_LIMIT_MS,
+  type Span,
+} from './align.js';
 import type { RetimePlan } from './plan.js';
 import { transcribe, wordSyncEnabled, type HeardWord } from './words.js';
 
@@ -20,7 +29,6 @@ const AT = [0.1, 0.3, 0.5, 0.7, 0.9];
 // 20 s, not 30: the audio comes with its video, so a 1080p file's 30 s
 // samples took 13 s to download; a third fewer bytes.
 const STRETCH_S = 20;
-const RATE = 16_000;
 /** Silero's frame at 16 kHz, and the samples of the frame before it it is shown. */
 const FRAME = 512;
 const CONTEXT = 64;
@@ -37,17 +45,11 @@ const MAX_BOOST = 12;
 const MIN_SPEECH_MS = 250;
 /** Shorter pauses don't end speech. */
 const MIN_PAUSE_MS = 100;
-// Releases differ by an intro or a recap, not more: a wider search lets a
-// dense subtitle fit five samples by chance (seen: sped up 4% and moved 162 s).
-const WHOLE_LIMIT_MS = 120_000;
-/** A frame-rate change is the rarer case: it needs one more stretch to agree. */
-const MIN_AGREE_RESCALED = 4;
-/** How far past the file's end a retimed subtitle may run. */
-const PAST_END_MS = 30_000;
-/** How far one stretch may be from the whole's delay, and how close stretches must agree. */
+// The whole's search (WHOLE_LIMIT_MS in align.ts) is no wider than an intro or
+// a recap: a wider one lets a dense subtitle fit five samples by chance (seen:
+// sped up 4% and moved 162 s).
+/** How far one stretch may be from the whole's delay. */
 const STRETCH_LIMIT_MS = 5000;
-const AGREE_MS = 300;
-const MIN_AGREE = 3;
 const FFMPEG_TIMEOUT_MS = 30_000;
 
 export type AudioSyncMode = 'off' | 'measure' | 'on';
@@ -88,17 +90,17 @@ const ffmpegPath = () => process.env.FFMPEG_PATH || 'ffmpeg';
 type Ort = typeof import('onnxruntime-node');
 let session: Promise<{
   ort: Ort;
-  run: import('onnxruntime-node').InferenceSession;
+  vad: import('onnxruntime-node').InferenceSession;
 }> | null = null;
 
 function model() {
   session ??= (async () => {
     const ort = await import('onnxruntime-node');
-    const run = await ort.InferenceSession.create(MODEL, {
+    const vad = await ort.InferenceSession.create(MODEL, {
       intraOpNumThreads: 1,
       interOpNumThreads: 1,
     });
-    return { ort, run };
+    return { ort, vad };
   })().catch((error) => {
     session = null;
     throw error;
@@ -111,7 +113,7 @@ function model() {
  * side by side as one batch.
  */
 async function speechChances(stretches: Float32Array[]): Promise<number[][]> {
-  const { ort, run } = await model();
+  const { ort, vad } = await model();
   const batch = stretches.length;
   const frames = Math.max(
     0,
@@ -134,14 +136,16 @@ async function speechChances(stretches: Float32Array[]): Promise<number[][]> {
         input[b * width + i] = at >= 0 && at < s.length ? s[at] : 0;
       }
     });
-    const out = await run.run({
+    const out = await vad.run({
       input: new ort.Tensor('float32', input, [batch, width]),
       state,
       sr,
     });
     state = out.stateN as typeof state;
     const p = out.output.data as Float32Array;
-    for (let b = 0; b < batch; b++) chances[b].push(p[b]);
+    // Only frames inside a stretch's own audio: past it they are zero padding.
+    for (let b = 0; b < batch; b++)
+      if (f < Math.floor(stretches[b].length / FRAME)) chances[b].push(p[b]);
   }
   return chances;
 }
@@ -193,7 +197,7 @@ const runsOn = (spans: Span[]) =>
 
 /**
  * A stretch's speech, cut at stricter thresholds while it is a run-on block
- * (Hell's Kitchen: 1 span of 13 s in 30 s, nothing to align). A cut that
+ * (Hell's Kitchen: 1 span of 13 s in one stretch, nothing to align). A cut that
  * leaves fewer than 2 spans is passed over for the next stricter one.
  */
 export function stretchSpeech(chances: number[], offsetMs: number): Span[] {
@@ -211,7 +215,11 @@ function run(path: string, args: string[], timeoutMs: number): Promise<Buffer> {
     const child = spawn(path, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     const out: Buffer[] = [];
     let err = '';
-    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, timeoutMs);
     child.stdout.on('data', (b: Buffer) => out.push(b));
     child.stderr.on('data', (b: Buffer) => (err = (err + b).slice(-500)));
     child.on('error', (e) => {
@@ -221,13 +229,27 @@ function run(path: string, args: string[], timeoutMs: number): Promise<Buffer> {
     child.on('close', (code) => {
       clearTimeout(timer);
       if (code === 0) resolve(Buffer.concat(out));
-      else reject(new Error(`${path} ended with ${code}: ${err.trim()}`));
+      else
+        reject(
+          new Error(
+            `${path} ${timedOut ? `timed out after ${timeoutMs} ms` : `ended with ${code}`}: ${err.trim()}`
+          )
+        );
     });
   });
 }
 
+/**
+ * Only http(s) and file urls reach ffmpeg and ffprobe: anything else, a value
+ * starting with '-' above all, would be read as an option.
+ */
+function safeUrl(url: string): boolean {
+  return /^(https?|file):[/][/]/i.test(url);
+}
+
 function durationOf(url: string, ffprobe: string): Promise<number | null> {
   return new Promise((resolve) => {
+    if (!safeUrl(url)) return resolve(null);
     execFile(
       ffprobe,
       [
@@ -250,6 +272,7 @@ function durationOf(url: string, ffprobe: string): Promise<number | null> {
 
 /** A stretch of audio as 16 kHz mono samples. */
 async function stretchAudio(url: string, fromS: number): Promise<Float32Array> {
+  if (!safeUrl(url)) throw new Error('Not an http(s) or file url');
   const pcm = await run(
     ffmpegPath(),
     [
@@ -287,7 +310,7 @@ export function normalised(samples: Float32Array): Float32Array {
 
 /**
  * Bytes the five stretches may read: audio is interleaved with the video, so
- * 30 s of a high-bitrate film is tens of MB, plus ffmpeg's read-ahead. The
+ * 20 s of a high-bitrate film is tens of MB, plus ffmpeg's read-ahead. The
  * probe's 96 MB stopped them on 1080p files (seen 2026-12-13).
  */
 const SPEECH_READ_CAP = 600 * 1024 * 1024;

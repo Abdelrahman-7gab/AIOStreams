@@ -54,7 +54,16 @@ const clickKey = (metadataId: string, filename: string) =>
   `${decoded(metadataId)}|${decoded(filename)}`;
 
 function put(map: Map<string, PlayedFile>, key: string, file: PlayedFile) {
-  if (map.size >= MAX_ENTRIES) map.clear();
+  if (map.size >= MAX_ENTRIES) {
+    // The oldest tenth goes, never one still loading: its done() must find it.
+    let drop = Math.ceil(MAX_ENTRIES / 10);
+    for (const [old, entry] of map) {
+      if (drop <= 0) break;
+      if (entry.loading) continue;
+      map.delete(old);
+      drop--;
+    }
+  }
   // Re-inserted, so the map stays in the order things were played.
   map.delete(key);
   map.set(key, file);
@@ -126,11 +135,17 @@ export async function settled(
 ): Promise<PlayedFile> {
   if (!file.loading) return file;
   const left = untilMs - Date.now();
-  if (left > 0)
+  if (left > 0) {
+    let timer: NodeJS.Timeout | undefined;
     await Promise.race([
       file.loading,
-      new Promise<void>((r) => setTimeout(r, left).unref?.()),
+      new Promise<void>((r) => {
+        timer = setTimeout(r, left);
+        timer.unref?.();
+      }),
     ]);
+    clearTimeout(timer);
+  }
   return again() ?? file;
 }
 
@@ -158,7 +173,10 @@ export function playedForClick(
 /**
  * What the last link opened for any of these titles served, if recent: for a
  * link that carries no tag (listed before tags existed, or a player that drops
- * query strings). Any profile's play counts, the latest winning.
+ * query strings). Any profile's play counts, the latest winning. The tag is
+ * a hash of the profile and item, so the account can't be told from it: two
+ * profiles on different versions of one title can get the other's file for a
+ * link without its tag. Callers use this only when no tagged play exists.
  */
 export function playedForTitles(
   metadataIds: Iterable<string>,
