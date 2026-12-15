@@ -8,6 +8,7 @@ import {
   type SpeechStretch,
 } from './audio.js';
 import type { Span } from './align.js';
+import { readFileSync } from 'node:fs';
 
 /** Dialogue lines with uneven gaps, as a seeded generator gives them. */
 function dialogue(seed: number, untilMs: number): Span[] {
@@ -146,4 +147,27 @@ test('fileEndOf: a short file ends where its last stretch ends', () => {
   assert.equal(fileEndOf([s(0), s(80_000)]), 100_000);
   // Long file: the last stretch starts at 90%.
   assert.equal(fileEndOf([s(0), s(2_700_000)]), 3_000_000);
+});
+
+describe('planFromSpeech on a real episode', () => {
+  // Modern Family S05E15: one shift for its HDTV subtitle passed with 3 of 5
+  // stretches agreeing (-77 s), though no shift fits it: its acts drift apart.
+  const real = JSON.parse(
+    readFileSync(
+      new URL('./fixtures-speech-s05e15.json', import.meta.url),
+      'utf8'
+    )
+  ) as { speech: SpeechStretch[]; dvdrip: number[][]; hdtv: number[][] };
+  const spans = (lines: number[][]) =>
+    lines.map(([startMs, endMs]) => ({ startMs, endMs }));
+
+  it('leaves a subtitle no one shift fits untouched', () => {
+    assert.equal(planFromSpeech(real.speech, spans(real.hdtv)).plan, null);
+  });
+
+  it('still times the subtitle that does fit', () => {
+    const { plan } = planFromSpeech(real.speech, spans(real.dvdrip));
+    assert.ok(plan);
+    assert.ok(Math.abs(plan.parts[0].delayMs) < 1000);
+  });
 });
