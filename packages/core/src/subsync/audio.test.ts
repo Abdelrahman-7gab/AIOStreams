@@ -3,11 +3,14 @@ import assert from 'node:assert/strict';
 import {
   fileEndOf,
   planFromSpeech,
+  settleDoubtful,
+  speechDoubtful,
   speechSpans,
   stretchSpeech,
   type SpeechStretch,
 } from './audio.js';
 import type { Span } from './align.js';
+import type { RetimePlan } from './plan.js';
 import { readFileSync } from 'node:fs';
 
 /** Dialogue lines with uneven gaps, as a seeded generator gives them. */
@@ -149,9 +152,9 @@ test('fileEndOf: a short file ends where its last stretch ends', () => {
   assert.equal(fileEndOf([s(0), s(2_700_000)]), 3_000_000);
 });
 
-describe('planFromSpeech on a real episode', () => {
-  // Modern Family S05E15: one shift for its HDTV subtitle passed with 3 of 5
-  // stretches agreeing (-77 s), though no shift fits it: its acts drift apart.
+describe('doubtful speech plans', () => {
+  // Modern Family S05E15: its HDTV subtitle's acts drift apart (other ad
+  // breaks), yet 3 of 5 stretches agreed on moving it -77 s.
   const real = JSON.parse(
     readFileSync(
       new URL('./fixtures-speech-s05e15.json', import.meta.url),
@@ -160,14 +163,67 @@ describe('planFromSpeech on a real episode', () => {
   ) as { speech: SpeechStretch[]; dvdrip: number[][]; hdtv: number[][] };
   const spans = (lines: number[][]) =>
     lines.map(([startMs, endMs]) => ({ startMs, endMs }));
-
-  it('leaves a subtitle no one shift fits untouched', () => {
-    assert.equal(planFromSpeech(real.speech, spans(real.hdtv)).plan, null);
+  const plan = (delayMs: number, ratio = 1): RetimePlan => ({
+    ratio,
+    delays: [delayMs],
+    parts: [{ fromLine: 0, delayMs }],
+    fit: 1,
+    chance: 0,
   });
 
-  it('still times the subtitle that does fit', () => {
-    const { plan } = planFromSpeech(real.speech, spans(real.dvdrip));
-    assert.ok(plan);
-    assert.ok(Math.abs(plan.parts[0].delayMs) < 1000);
+  it('finds S05E15 doubtful: only 3 of 5 agree, on -77 s', () => {
+    const match = planFromSpeech(real.speech, spans(real.hdtv));
+    assert.ok(match.plan);
+    assert.equal(match.agreeing, 3);
+    assert.ok(Math.abs(match.plan.parts[0].delayMs + 77_103) < 100);
+    assert.ok(speechDoubtful(match));
+  });
+
+  it('trusts 4 agreeing on a small shift, and doubts a shift over 30 s', () => {
+    const at = (delayMs: number, agreeing: number) => ({
+      plan: plan(delayMs),
+      stretches: [],
+      agreeing,
+      needed: 3,
+    });
+    assert.equal(speechDoubtful(at(2500, 4)), false);
+    assert.equal(speechDoubtful(at(2500, 3)), true);
+    assert.equal(speechDoubtful(at(-31_000, 5)), true);
+    assert.equal(
+      speechDoubtful({ ...at(2500, 4), needed: 4, plan: plan(2500, 25 / 24) }),
+      true
+    );
+  });
+
+  it('S05E15 with no words found: the subtitle is left as it is', () => {
+    const { plan: speech } = planFromSpeech(real.speech, spans(real.hdtv));
+    assert.deepEqual(settleDoubtful(speech!, true, null), {
+      plan: null,
+      doubt: 'words found nothing',
+    });
+  });
+
+  it('S05E15 with words on another shift: the words win', () => {
+    const { plan: speech } = planFromSpeech(real.speech, spans(real.hdtv));
+    const words = plan(7000);
+    assert.deepEqual(settleDoubtful(speech!, true, words), {
+      plan: words,
+      doubt: 'words differ',
+    });
+  });
+
+  it('words within 300 ms keep the speech plan', () => {
+    const speech = plan(-2000);
+    assert.deepEqual(settleDoubtful(speech, true, plan(-2250)), {
+      plan: speech,
+      doubt: 'words confirm',
+    });
+  });
+
+  it('a doubtful plan for a subtitle not in English is not applied', () => {
+    assert.deepEqual(settleDoubtful(plan(-77_103), false, plan(-77_103)), {
+      plan: null,
+      doubt: 'not english',
+    });
   });
 });

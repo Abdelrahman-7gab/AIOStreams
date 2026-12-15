@@ -14,6 +14,9 @@ import {
   audioSyncMode,
   fileEndOf,
   planFromSpeech,
+  settleDoubtful,
+  speechDoubtful,
+  type Doubt,
   readSpeech,
   type SpeechMatch,
   type SpeechStretch,
@@ -798,30 +801,48 @@ export async function judgeToFile(
     // Speech timing first; words (transcribed now) only where it can't decide.
     const speech = await speechFor(link);
     if (!speech) return none;
-    let plan = planFromSpeech(speech, timed.spans).plan;
+    const match = planFromSpeech(speech, timed.spans);
+    let plan = match.plan;
     let by: 'speech' | 'words' | 'english subtitle' | 'nothing' = plan
       ? 'speech'
       : 'nothing';
-    if (!plan) {
+    const listedEnglish = async () =>
+      (
+        await listedSubtitles()
+          .get(link.fileKey)
+          .catch(() => undefined)
+      )?.some((l) => l.english && l.url === link.subtitleUrl) ?? false;
+    const byWords = async (heard: SpeechStretch[] | null) => {
+      if (!heard) return null;
+      const found = planFromWords(
+        heard.map((s) => ({ startMs: s.startMs, words: s.words ?? [] })),
+        await wordCues(text, link),
+        fileEndOf(heard)
+      ).plan;
+      // Kept as English timings only for a subtitle listed as English.
+      if (found && (await listedEnglish()))
+        await englishTimings()
+          .set(link.fileKey, movedBy(timed.spans, found), REFERENCE_TTL_S)
+          .catch(() => undefined);
+      return found;
+    };
+    // A speech plan that only just passed is checked against the words; an
+    // unchecked one leaves the subtitle as it is.
+    let doubt: Doubt | undefined;
+    if (plan && speechDoubtful(match)) {
+      const english = await listedEnglish();
+      const words = english
+        ? await byWords(await wordsFor(link, speech))
+        : null;
+      const settled = settleDoubtful(plan, english, words);
+      plan = settled.plan;
+      doubt = settled.doubt;
+      by = !plan ? 'nothing' : plan === words ? 'words' : 'speech';
+    }
+    if (!plan && !doubt) {
       const heard = await wordsFor(link, speech);
-      if (heard) {
-        plan = planFromWords(
-          heard.map((s) => ({ startMs: s.startMs, words: s.words ?? [] })),
-          await wordCues(text, link),
-          fileEndOf(heard)
-        ).plan;
-        if (plan) {
-          by = 'words';
-          // Kept as English timings only for a subtitle listed as English.
-          const listed = await listedSubtitles()
-            .get(link.fileKey)
-            .catch(() => undefined);
-          if (listed?.some((l) => l.english && l.url === link.subtitleUrl))
-            await englishTimings()
-              .set(link.fileKey, movedBy(timed.spans, plan), REFERENCE_TTL_S)
-              .catch(() => undefined);
-        }
-      }
+      plan = await byWords(heard);
+      if (plan) by = 'words';
       // Words of another language than the speech: time it by an English
       // subtitle of the same file that its words did time.
       if (!plan) {
@@ -835,6 +856,8 @@ export async function judgeToFile(
         fileKey: link.fileKey.slice(0, 12),
         track: subtitleLogId(link.subtitleUrl),
         by,
+        doubt,
+        speechAgreeing: match.agreeing,
         ratio: plan && Math.round(plan.ratio * 1e5) / 1e5,
         delayMs: plan && Math.round(plan.parts[0].delayMs),
       },
