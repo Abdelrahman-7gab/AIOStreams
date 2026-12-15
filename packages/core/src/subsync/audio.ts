@@ -405,7 +405,10 @@ function matchSpeech(
 ): SpeechMatch {
   const heard = stretches.flatMap((s) => s.speech);
   const whole = alignSubtitles(heard, target, WHOLE_LIMIT_MS, ratios);
-  if (!whole) return { plan: null, stretches: [], agreeing: 0 };
+  // The stretches below only look within seconds of this delay, so they can
+  // only confirm it, never find it: dense dialogue fits them near any delay.
+  // A delay the whole speech doesn't clearly pick gets no plan.
+  if (!whole?.confident) return { plan: null, stretches: [], agreeing: 0 };
   const moved = target.map((l) => ({
     startMs: l.startMs * whole.ratio + whole.delayMs,
     endMs: l.endMs * whole.ratio + whole.delayMs,
