@@ -373,6 +373,50 @@ export interface SpeechMatch {
   /** Each stretch's delay from the whole's, or null where it matched nothing clearly. */
   stretches: (number | null)[];
   agreeing: number;
+  /** How many had to agree for a plan: one more for a frame-rate change. */
+  needed: number;
+}
+
+/** Past this a speech shift needs its words to back it. */
+export const DOUBTFUL_SHIFT_MS = 30_000;
+
+/**
+ * A speech plan that only just passed: no more stretches agreeing than it
+ * needed, or a shift of over 30 s. Each stretch only looks within seconds of
+ * the whole file's delay, so in dense dialogue three can agree on a wrong one
+ * (Modern Family S05E15: -77 s, though no one shift fits that subtitle).
+ */
+export function speechDoubtful(match: SpeechMatch): boolean {
+  if (!match.plan) return false;
+  return (
+    match.agreeing <= match.needed ||
+    Math.abs(match.plan.parts[0].delayMs) > DOUBTFUL_SHIFT_MS
+  );
+}
+
+/** What a doubtful speech plan came to, and why, for logs. */
+export type Doubt =
+  'words confirm' | 'words differ' | 'words found nothing' | 'not english';
+
+/**
+ * A doubtful speech plan, settled by the subtitle's words: kept when they
+ * find the same shift, replaced by theirs when they find another, and the
+ * subtitle left as it is when they find none or it isn't English (the
+ * transcriber only knows English).
+ */
+export function settleDoubtful(
+  speech: RetimePlan,
+  english: boolean,
+  words: RetimePlan | null
+): { plan: RetimePlan | null; doubt: Doubt } {
+  if (!english) return { plan: null, doubt: 'not english' };
+  if (!words) return { plan: null, doubt: 'words found nothing' };
+  const same =
+    Math.abs(words.ratio - speech.ratio) < 1e-9 &&
+    Math.abs(words.parts[0].delayMs - speech.parts[0].delayMs) <= AGREE_MS;
+  return same
+    ? { plan: speech, doubt: 'words confirm' }
+    : { plan: words, doubt: 'words differ' };
 }
 
 /**
@@ -405,10 +449,8 @@ function matchSpeech(
 ): SpeechMatch {
   const heard = stretches.flatMap((s) => s.speech);
   const whole = alignSubtitles(heard, target, WHOLE_LIMIT_MS, ratios);
-  // The stretches below only look within seconds of this delay, so they can
-  // only confirm it, never find it: dense dialogue fits them near any delay.
-  // A delay the whole speech doesn't clearly pick gets no plan.
-  if (!whole?.confident) return { plan: null, stretches: [], agreeing: 0 };
+  if (!whole)
+    return { plan: null, stretches: [], agreeing: 0, needed: minAgree };
   const moved = target.map((l) => ({
     startMs: l.startMs * whole.ratio + whole.delayMs,
     endMs: l.endMs * whole.ratio + whole.delayMs,
@@ -422,14 +464,24 @@ function matchSpeech(
   const middle = [...clear].sort((a, b) => a - b)[clear.length >> 1] ?? 0;
   const agreeing = clear.filter((d) => Math.abs(d - middle) <= AGREE_MS);
   if (agreeing.length < minAgree)
-    return { plan: null, stretches: found, agreeing: agreeing.length };
+    return {
+      plan: null,
+      stretches: found,
+      agreeing: agreeing.length,
+      needed: minAgree,
+    };
   const delayMs =
     whole.delayMs +
     Math.round(agreeing.reduce((a, b) => a + b, 0) / agreeing.length);
   const fileEndMs = fileEndOf(stretches);
   const lastLine = Math.max(...target.map((l) => l.endMs));
   if (lastLine * whole.ratio + delayMs > fileEndMs + PAST_END_MS)
-    return { plan: null, stretches: found, agreeing: agreeing.length };
+    return {
+      plan: null,
+      stretches: found,
+      agreeing: agreeing.length,
+      needed: minAgree,
+    };
   return {
     plan: {
       ratio: whole.ratio,
@@ -440,5 +492,6 @@ function matchSpeech(
     },
     stretches: found,
     agreeing: agreeing.length,
+    needed: minAgree,
   };
 }
