@@ -977,6 +977,8 @@ export function mediaSourcesFrom(
     support?: PlaySupport;
     profile?: DeviceProfile;
     hasSegments?: boolean;
+    /** The played version's English subtitles, scored by its words. */
+    subtitleScores?: { msid: string; scores?: ReadonlyMap<string, number> };
   }
 ): JellyfinMediaSource[] {
   const format = (sourceExtension: string) =>
@@ -1020,6 +1022,10 @@ export function mediaSourcesFrom(
       originalLanguage: memo.titleMetadata?.originalLanguage,
       fields: opts.fields,
       playTag: playTagFor(ctx.userId, memo.itemId),
+      subtitleScores:
+        opts.subtitleScores?.msid === record.msid
+          ? opts.subtitleScores.scores
+          : undefined,
     })
   );
 }
