@@ -1,5 +1,43 @@
 # Changelog
 
+## [2.39.2](https://github.com/Viren070/AIOStreams/compare/v2.39.1...v2.39.2) (2026-12-15)
+
+
+### Features
+
+* **formatter:** add stream.dvCompatibilityId and stream.dvLevel ([95adda4](https://github.com/Viren070/AIOStreams/commit/95adda419705ca17a0de4c35883a8e22b48471d6)), refs [#2112](https://github.com/Viren070/AIOStreams/issues/2112)
+
+
+### Bug Fixes
+
+* **builtins/xtream:** send the basic auth in the server's address ([6b0c3a2](https://github.com/Viren070/AIOStreams/commit/6b0c3a249dd54388af33cb4dd84d87a1a8a1716b)), refs [#2153](https://github.com/Viren070/AIOStreams/issues/2153)
+* **core:** copy shared catalog items and metas before changing them ([1aa7f15](https://github.com/Viren070/AIOStreams/commit/1aa7f152de9c6fe513977e22532be00b6e3a15b7))
+* **presets/dmmCast:** detect every DMM Cast provider ([#2086](https://github.com/Viren070/AIOStreams/issues/2086)) ([70fe060](https://github.com/Viren070/AIOStreams/commit/70fe060fa8fd84dda3947879b26f5303fef05244))
+* **remuxdb:** send the Dolby Vision compatibility id and drop attachment lists ([#2173](https://github.com/Viren070/AIOStreams/issues/2173)) ([16eb1b3](https://github.com/Viren070/AIOStreams/commit/16eb1b308aaae543fbc83344afdb5bb9231047a8))
+
+
+### Performance Improvements
+
+* **http:** keep idle connections for 30 seconds ([b6cadc2](https://github.com/Viren070/AIOStreams/commit/b6cadc2e1f0e178a428dee557bba6352e81031a3))
+* **media-info:** cache unpacked records by their packed bytes ([2d83979](https://github.com/Viren070/AIOStreams/commit/2d83979168501d7375cf637c7fac07f6e07b1511))
+* **server:** compile zod schemas ([e009853](https://github.com/Viren070/AIOStreams/commit/e009853f320ccda29dbab3cf4693cde19e2cedf8))
+* **wrapper:** skip the parsed meta schema when no video has streams ([82dc1d0](https://github.com/Viren070/AIOStreams/commit/82dc1d039363f46133327f431fc8a246f6e8ad05))
+
+## [2.39.1](https://github.com/Viren070/AIOStreams/compare/v2.39.0...v2.39.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **builtins:** apply .torrent lookups to private trackers' results ([d21c964](https://github.com/Viren070/AIOStreams/commit/d21c964b448ab1624171988f478bea7c0799b7ed))
+* **debrid:** keep qBittorrent's first and last pieces ahead of the played file ([41618b0](https://github.com/Viren070/AIOStreams/commit/41618b026ae5f73fcdba0001772fd8187b953e34)), closes [#2135](https://github.com/Viren070/AIOStreams/issues/2135)
+* **usenet:** finish the import of a resolve that lost its failover race ([98e4313](https://github.com/Viren070/AIOStreams/commit/98e43133bdd64c6738ea808aee219d71e0fbb5f1))
+
+
+### Performance Improvements
+
+* update aiostreams-engine to v1.2.8 ([5c2b2ac](https://github.com/Viren070/AIOStreams/commit/5c2b2ac10d754ea0a6ee4a27db75485297a509d4))
+* update aiostreams-engine to v1.2.9 ([3c17e08](https://github.com/Viren070/AIOStreams/commit/3c17e08fb8c8d28d17bb68ec544897b9c072c5e7))
+
 ## [2.39.0](https://github.com/Viren070/AIOStreams/compare/v2.38.1...v2.39.0) (2026-12-09)
 
 
