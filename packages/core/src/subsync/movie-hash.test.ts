@@ -51,4 +51,20 @@ describe('fileVideoHash', () => {
       undefined
     );
   });
+
+  it('doesn’t read a file again soon after its ends couldn’t be read', async () => {
+    const file = {
+      url: 'https://x/slow.mkv',
+      filename: 'slow.mkv',
+      size: SIZE,
+    };
+    let reads = 0;
+    const fail = async () => {
+      reads++;
+      return null;
+    };
+    assert.equal(await fileVideoHash(file, fail), undefined);
+    assert.equal(await fileVideoHash(file, fail), undefined);
+    assert.equal(reads, 1);
+  });
 });
