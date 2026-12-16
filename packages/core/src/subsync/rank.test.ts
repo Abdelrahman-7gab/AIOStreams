@@ -87,6 +87,34 @@ describe('checkParts', () => {
     assert.equal(check.plan.delays[30], -2545);
   });
 
+  it('S05E20: one stretch 4 s off inside a part that mostly fits leaves only its lines unmoved', () => {
+    // One part for the whole episode; speech heard in four clips of 5 lines.
+    const one: RetimePlan = {
+      ...plan(-3840, -3840),
+      parts: [{ fromLine: 0, delayMs: -3840 }],
+    };
+    const clips = [10, 25, 40, 55];
+    const heard = heardAt(
+      (i) => i * 10_000 * ratio - 3840 + (i < 25 ? 4000 : 0)
+    ).filter((_, k) => {
+      const line = Math.floor(k / 2);
+      return clips.some((c) => line >= c && line < c + 5);
+    });
+    const check = checkParts(one, spans, subtitle(), heard);
+    assert.equal(check.judged, 4);
+    assert.equal(check.off, 1);
+    assert.ok(check.plan);
+    // The opening (nearest the first clip) stays where it was...
+    for (let i = 0; i < 20; i++)
+      assert.ok(
+        Math.abs(
+          spans[i].startMs * ratio + check.plan.delays[i] - spans[i].startMs
+        ) < 1e-6
+      );
+    // ...the rest keeps the plan's shift.
+    for (let i = 20; i < LINES; i++) assert.equal(check.plan.delays[i], -3840);
+  });
+
   it('drops a plan when most of its parts are off', () => {
     const heard = heardAt((i) => i * 10_000 * ratio + 6000);
     const check = checkParts(plan(-3840, -2545), spans, subtitle(), heard);
