@@ -27,7 +27,7 @@ import {
 } from '@aiostreams/core';
 import { jfOptional, param } from './context.js';
 import { ensureMemo, locate, pickSource } from './playback.js';
-import { streamedOf } from './streamedVersion.js';
+import { lastStreamed, streamIsNewer } from './streamedVersion.js';
 import { withinBudget } from './retimeBudget.js';
 import { markSubtitleBroken } from './brokenSubtitles.js';
 
@@ -243,10 +243,12 @@ async function playingFile<T extends PlayingFile & { msid: string }>(
       return found(mine, () => playedFor(tag), 'profile link');
     if (!report) {
       const any = playedForTitles(titles);
+      // What this user streamed since (a player replaying through its own
+      // route, like the Origin app) beats a link any client opened before.
+      const streamed = lastStreamed(userId, locItemId, sources);
+      if (streamed && streamIsNewer(streamed.at, any?.at))
+        return { file: streamed.source, by: 'stream route' };
       if (any) return found(any, () => playedForTitles(titles), 'episode link');
-      // A link this server can't read (not its own): the version streamed.
-      const streamed = streamedOf(userId, locItemId, sources);
-      if (streamed) return { file: streamed, by: 'stream route' };
     }
     if (Date.now() >= until || gone())
       return report

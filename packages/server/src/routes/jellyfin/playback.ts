@@ -342,6 +342,10 @@ async function playbackInfo(req: Request, res: Response) {
   const target = loc.requestedMsid ?? offered[0].msid;
   const tracks = await trackPreferences(loc.ctx);
   const playing = isPlaying(req, loc);
+  // A play naming its version: this user's own word on what it plays, for its
+  // subtitles, against links other clients opened before.
+  if (playing && loc.requestedMsid && named && !named.notice)
+    noteStreamed(loc.ctx.userId, loc.itemId, named.msid);
   if (bodyOf(req).SkipSubtitles !== true) {
     // The file's fingerprint for subtitle add-ons, read on a play; the list
     // never waits for it: once had, add-ons are asked once more with it.

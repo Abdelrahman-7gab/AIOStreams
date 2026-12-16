@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { noteStreamed, streamedOf } from './streamedVersion.js';
+import {
+  lastStreamed,
+  noteStreamed,
+  streamedOf,
+  streamIsNewer,
+} from './streamedVersion.js';
 
 const sources = [{ msid: 'erai' }, { msid: 'bd' }];
 
@@ -22,5 +27,18 @@ describe('streamedOf', () => {
   it('gives nothing when that version is no longer listed', () => {
     noteStreamed('u4', 'ep168', 'gone');
     expect(streamedOf('u4', 'ep168', sources)).toBeUndefined();
+  });
+});
+
+describe('streamIsNewer', () => {
+  it('lets a stream since a link to the episode win, not one before it', () => {
+    noteStreamed('u5', 'ep169', 'bd');
+    const at = lastStreamed('u5', 'ep169', sources)!.at;
+    // Stremio opened the episode's link a minute before the app streamed.
+    expect(streamIsNewer(at, at - 60_000)).toBe(true);
+    // A link opened after the stream: a version switched to there.
+    expect(streamIsNewer(at, at + 1000)).toBe(false);
+    expect(streamIsNewer(at, undefined)).toBe(true);
+    expect(streamIsNewer(undefined, at)).toBe(false);
   });
 });
