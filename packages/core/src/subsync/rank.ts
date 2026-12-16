@@ -45,20 +45,23 @@ export function wordScore(
 
 /** A part whose lines say fewer of the words heard around them than this is off. */
 const PART_FITS = 0.25;
-/** Fewer words heard around a part than this, and it can't be judged. */
+/** Fewer words heard in a stretch than this, and it can't be judged. */
 const MIN_PART_WORDS = 8;
+/** Heard words further apart than this belong to different stretches of speech. */
+const STRETCH_GAP_MS = 15_000;
 
 export interface PartCheck {
   plan: RetimePlan | null;
-  /** Parts judged, and how many of them didn't line up. */
+  /** Stretches of speech judged, and how many of them didn't line up. */
   judged: number;
   off: number;
 }
 
 /**
- * `plan` with each part checked against the words heard: a part whose lines
- * don't say them is left where it was, and the plan is dropped when most of
- * the parts judged don't. `spans` are the plan's lines; `cues` their text, line
+ * `plan` checked against the words heard, one stretch of speech at a time
+ * within each part: lines nearest a stretch their words don't fit are left
+ * where they were, even when the rest of their part lines up, and the plan is
+ * dropped when most of the stretches judged don't fit. `spans` are the plan's lines; `cues` their text, line
  * for line (no check when they don't pair up).
  */
 export function checkParts(
@@ -78,21 +81,42 @@ export function checkParts(
     const from = part.fromLine;
     const to = (plan.parts[p + 1]?.fromLine ?? spans.length) - 1;
     if (to < from) return;
-    const startMs = move(spans[from].startMs, from) - NEAR_MS;
-    const endMs = move(spans[to].endMs, to) + NEAR_MS;
-    const near = heard.filter(
-      (w) =>
-        w.word.length >= MIN_LETTERS && w.atMs >= startMs && w.atMs <= endMs
-    );
-    if (near.length < MIN_PART_WORDS) return;
-    judged++;
+    const at = (i: number) => move(spans[i].startMs, i);
+    const near = heard
+      .filter(
+        (w) =>
+          w.word.length >= MIN_LETTERS &&
+          w.atMs >= at(from) - NEAR_MS &&
+          w.atMs <= move(spans[to].endMs, to) + NEAR_MS
+      )
+      .sort((a, b) => a.atMs - b.atMs);
+    // The part's speech, split where nothing was heard for a while.
+    const stretches: HeardWord[][] = [];
+    for (const w of near) {
+      const last = stretches.at(-1);
+      if (last && w.atMs - last.at(-1)!.atMs <= STRETCH_GAP_MS) last.push(w);
+      else stretches.push([w]);
+    }
     const lines = cues.slice(from, to + 1);
-    if (wordScore(near, lines, (ms, i) => move(ms, from + i)) >= PART_FITS)
-      return;
-    off++;
-    // Unmoved: what the ratio does to its start, undone.
-    for (let i = from; i <= to; i++)
-      delays[i] = spans[i].startMs * (1 - plan.ratio);
+    const verdicts = stretches
+      .filter((words) => words.length >= MIN_PART_WORDS)
+      .map((words) => ({
+        startMs: words[0].atMs,
+        endMs: words.at(-1)!.atMs,
+        fits:
+          wordScore(words, lines, (ms, i) => move(ms, from + i)) >= PART_FITS,
+      }));
+    judged += verdicts.length;
+    off += verdicts.filter((v) => !v.fits).length;
+    if (verdicts.every((v) => v.fits)) return;
+    for (let i = from; i <= to; i++) {
+      const t = at(i);
+      const gap = (v: (typeof verdicts)[number]) =>
+        t < v.startMs ? v.startMs - t : Math.max(0, t - v.endMs);
+      const nearest = verdicts.reduce((a, b) => (gap(b) < gap(a) ? b : a));
+      // Unmoved: what the ratio does to its start, undone.
+      if (!nearest.fits) delays[i] = spans[i].startMs * (1 - plan.ratio);
+    }
   });
   if (!off) return { plan, judged, off };
   if (off * 2 > judged) return { plan: null, judged, off };
