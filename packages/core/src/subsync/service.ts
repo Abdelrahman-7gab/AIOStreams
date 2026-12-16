@@ -9,7 +9,7 @@ import {
 import { tagLanguage } from '../utils/languages.js';
 import type { Span } from './align.js';
 import { planRetime, type PlanNote, type RetimePlan } from './plan.js';
-import { finalUrl, selfRouted } from './reader.js';
+import { finalUrl, rangeReader, selfRouted } from './reader.js';
 import {
   audioSyncMode,
   fileEndOf,
@@ -30,6 +30,7 @@ import {
 } from './words.js';
 import { applyPlan, readTimes, type TimedBody } from './retime.js';
 import { checkParts, rankSubtitles } from './rank.js';
+import { readMovieHash } from './movie-hash.js';
 import { pickReference, readFileTimings } from './timings.js';
 
 const logger = createLogger('subsync');
@@ -212,6 +213,65 @@ function rankListed(fileKey: string): Promise<void> {
 /** Scores `file`'s listed English subtitles by its words, once heard. */
 export const rankFileSubtitles = (file: OfferedFile) =>
   rankListed(fileKeyOf(file));
+
+const videoHashes = () =>
+  Cache.getInstance<string, string>('subsync-videohash', undefined, 'sql');
+const HASH_TIMEOUT_MS = 3000;
+const hashing = new Map<string, Promise<string | undefined>>();
+/** Fingerprints had this run, for a listing that can't wait for one. */
+const knownHashes = new Map<string, string>();
+const MAX_KNOWN_HASHES = 2000;
+
+/** `file`'s fingerprint if already had, without waiting. */
+export const knownVideoHash = (file: OfferedFile) =>
+  knownHashes.get(fileKeyOf(file));
+
+/**
+ * `file`'s OpenSubtitles fingerprint, for subtitle add-ons: read from its two
+ * ends once (3 s at most) and kept. Undefined while it can't be had.
+ */
+export function fileVideoHash(
+  file: OfferedFile,
+  read: (url: string, size: number) => Promise<string | null> = async (
+    url,
+    size
+  ) =>
+    readMovieHash(
+      rangeReader(await finalUrl(url, HASH_TIMEOUT_MS), HASH_TIMEOUT_MS),
+      size
+    )
+): Promise<string | undefined> {
+  const size = file.size;
+  if (!size) return Promise.resolve(undefined);
+  const key = fileKeyOf(file);
+  const running = hashing.get(key);
+  if (running) return running;
+  const work = (async () => {
+    const kept = await videoHashes()
+      .get(key)
+      .catch(() => undefined);
+    const known = (hash: string) => {
+      if (knownHashes.size >= MAX_KNOWN_HASHES)
+        knownHashes.delete(knownHashes.keys().next().value!);
+      knownHashes.set(key, hash);
+      return hash;
+    };
+    if (kept) return known(kept);
+    const hash = await Promise.race([
+      read(file.url, size),
+      new Promise<null>((done) =>
+        setTimeout(done, HASH_TIMEOUT_MS * 2, null).unref()
+      ),
+    ]).catch(() => null);
+    if (!hash) return undefined;
+    await videoHashes()
+      .set(key, hash, REFERENCE_TTL_S)
+      .catch(() => undefined);
+    return known(hash);
+  })().finally(() => hashing.delete(key));
+  hashing.set(key, work);
+  return work;
+}
 
 /** `file`'s English subtitles' scores, once scored. */
 export const subtitleRanking = (file: OfferedFile) =>

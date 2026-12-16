@@ -23,6 +23,8 @@ import {
   isBrokenSubtitle,
   rememberSubtitles,
   rankFileSubtitles,
+  fileVideoHash,
+  knownVideoHash,
   subtitleRanking,
   subtitleLanguage,
   subtitleSyncEnabled,
@@ -331,6 +333,21 @@ async function playbackInfo(req: Request, res: Response) {
   const target = loc.requestedMsid ?? offered[0].msid;
   const tracks = await trackPreferences(loc.ctx);
   if (bodyOf(req).SkipSubtitles !== true) {
+    // The file's fingerprint for subtitle add-ons, read on a play; the list
+    // never waits for it: once had, add-ons are asked once more with it.
+    const source = memo.sources.find((s) => s.msid === target);
+    if (playing && source && !source.videoHash && source.size) {
+      const file = {
+        url: source.url,
+        filename: source.filename,
+        size: source.size,
+      };
+      const hash = knownVideoHash(file);
+      if (hash) {
+        source.videoHash = hash;
+        source.subtitlesEnriched = false;
+      } else void fileVideoHash(file).catch(() => undefined);
+    }
     await enrichSourceSubtitles(loc.ctx, memo, target);
     const record = memo.sources.find((s) => s.msid === target);
     const made = record
