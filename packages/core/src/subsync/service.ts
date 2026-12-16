@@ -29,6 +29,7 @@ import {
   type WordMatch,
 } from './words.js';
 import { applyPlan, readTimes, type TimedBody } from './retime.js';
+import { checkParts, rankSubtitles } from './rank.js';
 import { pickReference, readFileTimings } from './timings.js';
 
 const logger = createLogger('subsync');
@@ -143,6 +144,79 @@ export interface ListedSubtitle {
   english: boolean;
 }
 const MAX_LISTED = 40;
+
+/** Subtitle texts by URL, for scoring: a listed file doesn't change. */
+const subtitleTexts = () =>
+  Cache.getInstance<string, string>('subsync-text', undefined, 'sql');
+/** How well each subtitle fits a file's words, by file and subtitle. */
+const wordScores = () =>
+  Cache.getInstance<string, number>('subsync-score', undefined, 'sql');
+const TEXT_TTL_S = 30 * 24 * 3600;
+/** Each file's English subtitles scored by its words, for ordering its list. */
+const rankings = new Map<string, Map<string, number>>();
+const MAX_RANKINGS = 500;
+const ranking = new Map<string, Promise<void>>();
+
+/**
+ * Scores `fileKey`'s listed English subtitles by the words heard in it, when
+ * they have been and it has no subtitle of its own. Never throws.
+ */
+function rankListed(fileKey: string): Promise<void> {
+  const running = ranking.get(fileKey);
+  if (running) return running;
+  const work = (async () => {
+    const own = await references().get(fileKey);
+    if (own && own !== 'none') return;
+    const speech = await speeches().get(fileKey);
+    const heard =
+      speech && speech !== 'none' ? speech.flatMap((s) => s.words ?? []) : [];
+    const listed = (await listedSubtitles().get(fileKey)) ?? [];
+    const urls = listed
+      .filter((l) => l.english && checkedAhead(l.url))
+      .map((l) => l.url);
+    if (!heard.length || urls.length < 2) return;
+    const scores = await rankSubtitles(urls, heard, {
+      text: async (url) => {
+        const kept = await subtitleTexts().get(hash(url));
+        if (kept) return kept;
+        const text = new TextDecoder().decode((await fetchSubtitle(url)).body);
+        if (subtitleFailureOf(text)) throw new Error('not a subtitle');
+        await subtitleTexts().set(hash(url), text, TEXT_TTL_S);
+        return text;
+      },
+      kept: (url) => wordScores().get(`${fileKey}|${hash(url)}`),
+      keep: (url, score) =>
+        wordScores().set(`${fileKey}|${hash(url)}`, score, REFERENCE_TTL_S),
+    });
+    if (rankings.size >= MAX_RANKINGS)
+      rankings.delete(rankings.keys().next().value!);
+    rankings.set(fileKey, scores);
+    logger.info(
+      {
+        fileKey: fileKey.slice(0, 12),
+        scores: [...scores].map(
+          ([url, score]) => `${subtitleLogId(url)}=${Math.round(score * 100)}%`
+        ),
+      },
+      'scored the file’s English subtitles by its words'
+    );
+  })()
+    .catch((error) =>
+      logger.debug({ err: error }, 'could not score the subtitles')
+    )
+    .finally(() => ranking.delete(fileKey));
+  ranking.set(fileKey, work);
+  return work;
+}
+
+/** Scores `file`'s listed English subtitles by its words, once heard. */
+export const rankFileSubtitles = (file: OfferedFile) =>
+  rankListed(fileKeyOf(file));
+
+/** `file`'s English subtitles' scores, once scored. */
+export const subtitleRanking = (file: OfferedFile) =>
+  rankings.get(fileKeyOf(file));
+
 /** English subtitles tried by their words for a file that has none timed yet. */
 const MAX_ENGLISH_TRIES = 3;
 
@@ -451,6 +525,7 @@ function wordsFor(
         },
         'transcribed the file’s speech'
       );
+      void rankListed(link.fileKey);
       return heard;
     } catch (error) {
       logger.warn(
@@ -828,12 +903,41 @@ export async function judgeToFile(
         if (plan) by = 'english subtitle';
       }
     }
+    // A stretched or many-part plan checked part by part against the words,
+    // when they have been heard.
+    let partsOff: string | undefined;
+    if (plan && (plan.ratio !== 1 || plan.parts.length > 1)) {
+      const kept = await speeches()
+        .get(link.fileKey)
+        .catch(() => undefined);
+      const words = (
+        speech.some((s) => s.words)
+          ? speech
+          : kept === 'none'
+            ? []
+            : (kept ?? [])
+      ).flatMap((s) => s.words ?? []);
+      if (words.length) {
+        const check = checkParts(
+          plan,
+          timed.spans,
+          await wordCues(text, link),
+          words
+        );
+        if (check.off) {
+          partsOff = `${check.off} of ${check.judged}`;
+          plan = check.plan;
+          if (!plan) by = 'nothing';
+        }
+      }
+    }
     logger.info(
       {
         fileKey: link.fileKey.slice(0, 12),
         track: subtitleLogId(link.subtitleUrl),
         by,
         doubt,
+        partsOff,
         speechAgreeing: match.agreeing,
         ratio: plan && Math.round(plan.ratio * 1e5) / 1e5,
         delayMs: plan && Math.round(plan.parts[0].delayMs),

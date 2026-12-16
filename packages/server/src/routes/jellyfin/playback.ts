@@ -22,6 +22,8 @@ import {
   wantsAddedSubtitle,
   isBrokenSubtitle,
   rememberSubtitles,
+  rankFileSubtitles,
+  subtitleRanking,
   subtitleLanguage,
   subtitleSyncEnabled,
   subtitleLogId,
@@ -365,7 +367,10 @@ async function playbackInfo(req: Request, res: Response) {
             url: s.url,
             english: subtitleLanguage(s.lang).code === 'eng',
           }))
-      ).catch(() => undefined);
+      )
+        // Scored by the file's words, when heard: the next listing is ordered.
+        .then(() => rankFileSubtitles(file))
+        .catch(() => undefined);
     }
     if (record)
       logger.info(
@@ -392,6 +397,18 @@ async function playbackInfo(req: Request, res: Response) {
   await applyProbedMediaInfo(loc.ctx, memo, target, {
     playing: isPlaying(req, loc),
   });
+  const played = memo.sources.find((s) => s.msid === target);
+  const subtitleScores =
+    played && (played.filename || played.size)
+      ? {
+          msid: target,
+          scores: subtitleRanking({
+            url: played.url,
+            filename: played.filename,
+            size: played.size,
+          }),
+        }
+      : undefined;
   const sources = mediaSourcesFrom(req, loc.ctx, memo, {
     firstId: named?.msid ?? loc.itemId,
     tracks,
@@ -400,6 +417,7 @@ async function playbackInfo(req: Request, res: Response) {
     profile,
     hasSegments: hasSegments(loc.ctx, memo),
     fields: fieldsOf(req),
+    subtitleScores,
   });
   res.json({ MediaSources: sources, PlaySessionId: memo.psid });
 }

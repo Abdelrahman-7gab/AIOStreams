@@ -1,4 +1,5 @@
 import type { MediaTrack, ParsedFile, ParsedStream } from '../db/schemas.js';
+import { rankedOrder } from '../subsync/rank.js';
 import { constants, getSimpleTextHash, hasTrackLists } from '../utils/index.js';
 import type { TitleMetadata } from '../debrid/base.js';
 import { withPlayPath } from '../debrid/utils.js';
@@ -714,6 +715,8 @@ export interface MediaSourceBuildOptions {
   originalLanguage?: string;
   /** Only these top-level fields, lowercased; every field when absent. */
   fields?: ReadonlySet<string>;
+  /** How well each English subtitle (by URL) fits this file's words, once scored. */
+  subtitleScores?: ReadonlyMap<string, number>;
 }
 
 function onlyFields<T extends object>(
@@ -748,7 +751,11 @@ export function buildMediaStreams(
   record: MediaSourceRecord,
   opts: Pick<
     MediaSourceBuildOptions,
-    'subtitleFormat' | 'subtitleUrl' | 'subtitleToken' | 'playSessionId'
+    | 'subtitleFormat'
+    | 'subtitleUrl'
+    | 'subtitleToken'
+    | 'playSessionId'
+    | 'subtitleScores'
   >
 ): JellyfinMediaStream[] {
   const query = [
@@ -761,6 +768,11 @@ export function buildMediaStreams(
   const externalStart = streams.length;
   // One machine translation per language: SubMaker offers one per source.
   const madeShown = new Set<string>();
+  const external: {
+    url: string;
+    english: boolean;
+    stream: JellyfinMediaStream;
+  }[] = [];
   record.subtitles.forEach((sub, i) => {
     // Broken for good: left out (its position i still maps to the same URL).
     if (isBrokenSubtitle(sub.url)) return;
@@ -776,28 +788,57 @@ export function buildMediaStreams(
     const url = opts.subtitleUrl(EXTERNAL_SUBTITLE_URL_BASE + i, format);
     const language = subtitleLanguage(sub.lang);
     const title = externalSubtitleTitle(sub, language.name);
-    streams.push({
-      Type: 'Subtitle',
-      Index: index,
-      ...STREAM_FLAGS,
-      IsExternal: true,
-      SupportsExternalStream: true,
-      Codec: subtitleCodecFor(format),
-      Language: language.code,
-      DisplayTitle: title,
-      Title: isMadeTranslation(sub) ? title : sub.title,
-      IsDefault: false,
-      IsForced: sub.forced ?? false,
-      IsHearingImpaired: sub.hearingImpaired ?? false,
-      IsTextSubtitleStream: true,
-      DeliveryMethod: 'External',
-      DeliveryUrl: query ? `${url}?${query}` : url,
-      IsExternalUrl: false,
-      // No token here: clients read the format off its end.
-      Path: url,
+    external.push({
+      url: sub.url,
+      english: language.code === 'eng',
+      stream: {
+        Type: 'Subtitle',
+        Index: index,
+        ...STREAM_FLAGS,
+        IsExternal: true,
+        SupportsExternalStream: true,
+        Codec: subtitleCodecFor(format),
+        Language: language.code,
+        DisplayTitle: title,
+        Title: isMadeTranslation(sub) ? title : sub.title,
+        IsDefault: false,
+        IsForced: sub.forced ?? false,
+        IsHearingImpaired: sub.hearingImpaired ?? false,
+        IsTextSubtitleStream: true,
+        DeliveryMethod: 'External',
+        DeliveryUrl: query ? `${url}?${query}` : url,
+        IsExternalUrl: false,
+        // No token here: clients read the format off its end.
+        Path: url,
+      },
     });
   });
-  return streams;
+  const scores = opts.subtitleScores;
+  if (!scores?.size) return [...streams, ...external.map((e) => e.stream)];
+  // English subtitles in order of how well they fit this file; indexes kept.
+  const keys = external.map((_, k) => String(k));
+  const byKey = new Map<string, number>();
+  external.forEach((e, k) => {
+    const score = scores.get(e.url);
+    if (score !== undefined) byKey.set(String(k), score);
+  });
+  const { order, best } = rankedOrder(
+    keys,
+    (k) => external[Number(k)].english,
+    byKey
+  );
+  return [
+    ...streams,
+    ...order.map((k) => {
+      const { stream } = external[Number(k)];
+      return k === best
+        ? {
+            ...stream,
+            DisplayTitle: `${stream.DisplayTitle} · matches this file`,
+          }
+        : stream;
+    }),
+  ];
 }
 
 const SOURCE_FLAGS = {
