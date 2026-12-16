@@ -123,6 +123,41 @@ export function checkParts(
   return { plan: { ...plan, delays }, judged, off };
 }
 
+/** A stretch of speech read, in file time. */
+const STRETCH_MS = 20_000;
+/** Extra stretches read in a part with none, and for a file at most. */
+export const EXTRA_PER_PART = 2;
+export const MAX_EXTRA = 4;
+
+/**
+ * Where to read extra speech for `plan`: in each part no `sampled` stretch
+ * falls in, `EXTRA_PER_PART` 20 s stretches spread inside it (file time, ms),
+ * `MAX_EXTRA` in all. None for a plain single shift: nothing to check part by part.
+ */
+export function partsWanting(
+  plan: RetimePlan,
+  spans: Span[],
+  sampled: { startMs: number; endMs: number }[],
+  max = MAX_EXTRA
+): number[] {
+  if (plan.ratio === 1 && plan.parts.length < 2) return [];
+  const delayAt = (i: number) => plan.delays[i] ?? plan.parts[0].delayMs;
+  const move = (ms: number, i: number) => ms * plan.ratio + delayAt(i);
+  const starts: number[] = [];
+  plan.parts.forEach((part, p) => {
+    const from = part.fromLine;
+    const to = (plan.parts[p + 1]?.fromLine ?? spans.length) - 1;
+    if (to < from) return;
+    const a = Math.max(0, move(spans[from].startMs, from));
+    const b = move(spans[to].endMs, to);
+    if (sampled.some((s) => s.startMs < b && s.endMs > a)) return;
+    const room = Math.max(0, b - a - STRETCH_MS);
+    for (let k = 1; k <= EXTRA_PER_PART; k++)
+      starts.push(Math.round(a + (room * k) / (EXTRA_PER_PART + 1)));
+  });
+  return starts.slice(0, max);
+}
+
 /** English subtitles scored for one file, at most. */
 export const MAX_RANKED = 5;
 /** A subtitle scoring this needs no rival. */

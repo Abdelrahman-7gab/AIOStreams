@@ -358,6 +358,40 @@ export async function speechAt(
   }
 }
 
+/**
+ * Stretches starting at `startsMs` in the file at `url`, with their speech and
+ * the words heard in them: extra samples where a repair needs them.
+ */
+export async function readStretches(
+  url: string,
+  startsMs: number[],
+  timeoutMs: number
+): Promise<SpeechStretch[]> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), timeoutMs);
+  try {
+    const file = await httpReader(url, abort.signal, {}, SPEECH_READ_CAP);
+    return await withLoopbackUrl(file, async (local) => {
+      const audio = await Promise.all(
+        startsMs.map((ms) => stretchAudio(local, ms / 1000))
+      );
+      const [chances, words] = await Promise.all([
+        speechChances(audio),
+        transcribe(audio, startsMs),
+      ]);
+      return startsMs.map((ms, i) => ({
+        startMs: ms,
+        endMs: ms + (audio[i].length / RATE) * 1000,
+        speech: stretchSpeech(chances[i], ms),
+        words: words[i],
+      }));
+    });
+  } finally {
+    clearTimeout(timer);
+    abort.abort();
+  }
+}
+
 /** The file's length, from where its last stretch starts (shares `AT`). */
 export function fileEndOf(stretches: SpeechStretch[]): number {
   const last = stretches.at(-1);
