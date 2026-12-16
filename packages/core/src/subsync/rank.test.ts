@@ -3,6 +3,7 @@ import { beforeEach, describe, it } from 'node:test';
 import type { RetimePlan } from './plan.js';
 import {
   checkParts,
+  partsWanting,
   rankedOrder,
   rankSubtitles,
   resetPausedHosts,
@@ -127,6 +128,57 @@ describe('checkParts', () => {
     const good = plan(-3840, -2545);
     assert.equal(checkParts(good, spans, subtitle(), heard).plan, good);
     assert.equal(checkParts(good, spans, subtitle().slice(1), heard).judged, 0);
+  });
+});
+
+describe('partsWanting', () => {
+  const ratio = 1.024;
+  const spans = subtitle().map(({ startMs, endMs }) => ({ startMs, endMs }));
+  const twoParts: RetimePlan = {
+    ratio,
+    delays: spans.map((_, i) => (i < 30 ? -3840 : -2545)),
+    parts: [
+      { fromLine: 0, delayMs: -3840 },
+      { fromLine: 30, delayMs: -2545 },
+    ],
+    fit: 0.94,
+    chance: 0.83,
+  };
+
+  it('S05E20: reads extra speech only in the part no stretch was read in', () => {
+    // Read stretches all fall in the second part (lines 30+, past ~305 s).
+    const sampled = [400_000, 450_000, 500_000].map((s) => ({
+      startMs: s,
+      endMs: s + 20_000,
+    }));
+    const wanted = partsWanting(twoParts, spans, sampled);
+    assert.equal(wanted.length, 2);
+    const firstEnd = spans[29].endMs * ratio - 3840;
+    for (const ms of wanted) assert.ok(ms >= 0 && ms + 20_000 <= firstEnd);
+    // Every part with a stretch of its own: nothing to read.
+    assert.deepEqual(
+      partsWanting(twoParts, spans, [
+        ...sampled,
+        { startMs: 100_000, endMs: 120_000 },
+      ]),
+      []
+    );
+  });
+
+  it('reads none for a plain single shift, and at most 4 in all', () => {
+    const plain: RetimePlan = {
+      ratio: 1,
+      delays: spans.map(() => -3000),
+      parts: [{ fromLine: 0, delayMs: -3000 }],
+      fit: 0.9,
+      chance: 0.9,
+    };
+    assert.deepEqual(partsWanting(plain, spans, []), []);
+    const many: RetimePlan = {
+      ...twoParts,
+      parts: [0, 15, 30, 45].map((fromLine) => ({ fromLine, delayMs: -3840 })),
+    };
+    assert.equal(partsWanting(many, spans, []).length, 4);
   });
 });
 

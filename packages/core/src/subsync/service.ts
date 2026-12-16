@@ -18,6 +18,7 @@ import {
   speechDoubtful,
   type Doubt,
   readSpeech,
+  readStretches,
   type SpeechMatch,
   type SpeechStretch,
 } from './audio.js';
@@ -29,7 +30,7 @@ import {
   type WordMatch,
 } from './words.js';
 import { applyPlan, readTimes, type TimedBody } from './retime.js';
-import { checkParts, rankSubtitles } from './rank.js';
+import { checkParts, MAX_EXTRA, partsWanting, rankSubtitles } from './rank.js';
 import { readMovieHash } from './movie-hash.js';
 import { pickReference, readFileTimings } from './timings.js';
 
@@ -125,6 +126,68 @@ const speeches = () =>
     undefined,
     'sql'
   );
+
+/** Extra stretches of a file's speech, read where a repair had none. */
+const extraSpeeches = () =>
+  Cache.getInstance<string, SpeechStretch[]>(
+    'subsync-speech-extra',
+    undefined,
+    'sql'
+  );
+const readingExtra = new Map<string, Promise<void>>();
+/** Files read for extra speech at once. */
+const MAX_EXTRA_READS = 1;
+
+/**
+ * The extra stretches kept for `link`'s file, and whether more are being read:
+ * those of `wanted` not read yet start in the background (once per file,
+ * `MAX_EXTRA` in all) and are kept with the file for later asks.
+ */
+async function extraSpeechFor(
+  link: SyncLink,
+  wanted: number[]
+): Promise<{ extra: SpeechStretch[]; reading: boolean }> {
+  const extra =
+    (await extraSpeeches()
+      .get(link.fileKey)
+      .catch(() => undefined)) ?? [];
+  if (readingExtra.has(link.fileKey)) return { extra, reading: true };
+  const fresh = wanted
+    .filter((ms) => !extra.some((s) => Math.abs(s.startMs - ms) < 1000))
+    .slice(0, Math.max(0, MAX_EXTRA - extra.length));
+  if (!fresh.length || readingExtra.size >= MAX_EXTRA_READS)
+    return { extra, reading: false };
+  const started = Date.now();
+  const work = readStretches(selfRouted(link.fileUrl), fresh, SPEECH_TIMEOUT_MS)
+    .then(async (read) => {
+      await extraSpeeches().set(
+        link.fileKey,
+        [...extra, ...read],
+        SPEECH_TTL_S
+      );
+      logger.info(
+        {
+          fileKey: link.fileKey.slice(0, 12),
+          at: fresh.map((ms) => `${Math.round(ms / 1000)}s`),
+          words: read.map((s) => s.words?.length ?? 0),
+          ms: Date.now() - started,
+        },
+        'read extra speech where a repair had none'
+      );
+    })
+    .catch((error) =>
+      logger.warn(
+        {
+          fileKey: link.fileKey.slice(0, 12),
+          error: error instanceof Error ? error.message : String(error),
+        },
+        'could not read extra speech'
+      )
+    )
+    .finally(() => readingExtra.delete(link.fileKey));
+  readingExtra.set(link.fileKey, work);
+  return { extra, reading: true };
+}
 
 /** An English subtitle's lines, timed to its file by its words: what other languages are timed against. */
 const englishTimings = () =>
@@ -479,6 +542,8 @@ export function referenceFor(link: SyncLink): Promise<Span[] | null> {
 }
 
 const SPEECH_TTL_S = REFERENCE_TTL_S;
+/** How long a subtitle timed while extra speech is read is kept. */
+const PROVISIONAL_S = 2 * 60;
 const SPEECH_TIMEOUT_MS = 90_000;
 /** Files read for their speech at once; more wait for a later request. */
 const MAX_SPEECH_READS = 2;
@@ -762,16 +827,19 @@ export async function syncedSubtitle(
     return { ...original, synced: false, failure };
   }
   const work = (async (): Promise<SubtitleAnswer> => {
-    const { body, outcome } = await judgeToFile(text, link);
+    const { body, outcome, provisional } = await judgeToFile(text, link);
     if (outcome === 'notice') noteNotice(link.subtitleUrl, text);
+    // Timed before the extra speech it asked for came in: judged again later.
+    const keep = (ttl: number) =>
+      provisional ? Math.min(ttl, PROVISIONAL_S) : ttl;
     await outcomes()
-      .set(token, outcome, outcomeTtl(outcome))
+      .set(token, outcome, keep(outcomeTtl(outcome)))
       .catch(() => undefined);
     if (body === null) return { ...original, synced: false };
     await synced().set(
       token,
       { body, contentType: original.contentType },
-      FOREVER_S
+      keep(FOREVER_S)
     );
     return {
       body: Buffer.from(body, 'latin1'),
@@ -837,6 +905,8 @@ export interface SubtitleJudgement {
   /** What it was timed against: the file's own subtitle, its speech, or nothing. */
   reference?: 'file subtitle' | 'speech' | 'none';
   plan?: Pick<RetimePlan, 'ratio' | 'fit' | 'chance'> & { delaysMs: number[] };
+  /** Timed while more of the file's speech is being read: keep it only a while. */
+  provisional?: boolean;
 }
 
 /**
@@ -1005,6 +1075,7 @@ export async function judgeToFile(
     // A stretched or many-part plan for an English subtitle checked part by
     // part against the words (English too), when they have been heard.
     let partsOff: string | undefined;
+    let provisional = false;
     if (
       plan &&
       (plan.ratio !== 1 || plan.parts.length > 1) &&
@@ -1017,7 +1088,13 @@ export async function judgeToFile(
           .catch(() => undefined);
         heard = kept && kept !== 'none' ? kept : [];
       }
-      const words = heard.flatMap((s) => s.words ?? []);
+      // Parts no stretch was read in get a few of their own, in the background.
+      const { extra, reading } = await extraSpeechFor(
+        link,
+        partsWanting(plan, timed.spans, heard)
+      );
+      provisional = reading;
+      const words = [...heard, ...extra].flatMap((s) => s.words ?? []);
       if (words.length) {
         // This subtitle's own lines, paired line for line with its times.
         const check = checkParts(plan, timed.spans, parseSubtitle(text), words);
@@ -1035,6 +1112,7 @@ export async function judgeToFile(
         by,
         doubt,
         partsOff,
+        provisional: provisional || undefined,
         speechAgreeing: match.agreeing,
         ratio: plan && Math.round(plan.ratio * 1e5) / 1e5,
         delayMs: plan && Math.round(plan.parts[0].delayMs),
@@ -1042,8 +1120,14 @@ export async function judgeToFile(
       'timed a subtitle by the file’s audio'
     );
     if (!plan)
-      return { body: null, outcome: 'unmatched', lines, reference: 'speech' };
-    return planned(timed, plan, link, 'speech');
+      return {
+        body: null,
+        outcome: 'unmatched',
+        lines,
+        reference: 'speech',
+        provisional,
+      };
+    return { ...planned(timed, plan, link, 'speech'), provisional };
   }
   const why: PlanNote[] = [];
   const plan = planRetime(reference, timed.spans, why);
