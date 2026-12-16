@@ -111,6 +111,9 @@ const AT_ONCE = 2;
 const MAX_FETCHED = 10;
 /** How long a subtitle host that failed is left alone. */
 export const HOST_PAUSE_MS = 30 * 60_000;
+/** Errors that say the host itself is in trouble, not one subtitle. */
+const HOST_TROUBLE =
+  /\b(?:429|5\d\d)\b|time ?out|timed out|abort|ECONN|ENOTFOUND|EAI_AGAIN|socket|fetch failed/i;
 
 const pausedHosts = new Map<string, number>();
 const hostOf = (url: string) => {
@@ -146,6 +149,7 @@ export async function rankSubtitles(
   const twins = new Map<string, number>();
   let fetched = 0;
   let different = 0;
+  const goodFound = () => [...scores.values()].some((s) => s >= GOOD_ENOUGH);
   const scoreOne = async (url: string) => {
     const kept = await from.kept(url).catch(() => undefined);
     if (kept !== undefined) {
@@ -155,13 +159,21 @@ export async function rankSubtitles(
     }
     const host = hostOf(url);
     if ((pausedHosts.get(host) ?? 0) > now()) return;
-    if (fetched >= MAX_FETCHED) return;
+    if (fetched >= MAX_FETCHED || different >= MAX_RANKED || goodFound())
+      return;
     fetched++;
     let cues: SubtitleCue[];
     try {
       cues = parseSubtitle(await from.text(url));
-    } catch {
-      pausedHosts.set(host, now() + HOST_PAUSE_MS);
+    } catch (error) {
+      // A missing or stand-in subtitle is skipped alone; a host in trouble
+      // is left alone a while.
+      if (
+        HOST_TROUBLE.test(
+          error instanceof Error ? error.message : String(error)
+        )
+      )
+        pausedHosts.set(host, now() + HOST_PAUSE_MS);
       return;
     }
     if (!cues.length) return;
@@ -176,8 +188,7 @@ export async function rankSubtitles(
     await from.keep(url, score).catch(() => undefined);
   };
   for (let i = 0; i < urls.length; i += AT_ONCE) {
-    if (different >= MAX_RANKED) break;
-    if ([...scores.values()].some((s) => s >= GOOD_ENOUGH)) break;
+    if (different >= MAX_RANKED || goodFound()) break;
     await Promise.all(urls.slice(i, i + AT_ONCE).map(scoreOne));
   }
   return scores;

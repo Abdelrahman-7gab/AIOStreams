@@ -223,6 +223,10 @@ export const rankFileSubtitles = (file: OfferedFile) =>
 const videoHashes = () =>
   Cache.getInstance<string, string>('subsync-videohash', undefined, 'sql');
 const HASH_TIMEOUT_MS = 3000;
+/** A file whose ends couldn't be read is not read again for this long. */
+const NO_HASH_TTL_S = 6 * 3600;
+/** Files whose ends couldn't be read this run, until when. */
+const unhashable = new Map<string, number>();
 const hashing = new Map<string, Promise<string | undefined>>();
 /** Fingerprints had this run, for a listing that can't wait for one. */
 const knownHashes = new Map<string, string>();
@@ -250,6 +254,8 @@ export function fileVideoHash(
   const size = file.size;
   if (!size) return Promise.resolve(undefined);
   const key = fileKeyOf(file);
+  if ((unhashable.get(key) ?? 0) > Date.now())
+    return Promise.resolve(undefined);
   const running = hashing.get(key);
   if (running) return running;
   const work = (async () => {
@@ -262,6 +268,7 @@ export function fileVideoHash(
       knownHashes.set(key, hash);
       return hash;
     };
+    if (kept === 'none') return undefined;
     if (kept) return known(kept);
     const hash = await Promise.race([
       read(file.url, size),
@@ -269,7 +276,15 @@ export function fileVideoHash(
         setTimeout(done, HASH_TIMEOUT_MS * 2, null).unref()
       ),
     ]).catch(() => null);
-    if (!hash) return undefined;
+    if (!hash) {
+      if (unhashable.size >= MAX_KNOWN_HASHES)
+        unhashable.delete(unhashable.keys().next().value!);
+      unhashable.set(key, Date.now() + NO_HASH_TTL_S * 1000);
+      await videoHashes()
+        .set(key, 'none', NO_HASH_TTL_S)
+        .catch(() => undefined);
+      return undefined;
+    }
     await videoHashes()
       .set(key, hash, REFERENCE_TTL_S)
       .catch(() => undefined);
@@ -972,7 +987,8 @@ export async function judgeToFile(
       const settled = settleDoubtful(plan, english, words);
       plan = settled.plan;
       doubt = settled.doubt;
-      by = !plan ? 'nothing' : plan === words ? 'words' : 'speech';
+      if (!plan) by = 'nothing';
+      else if (plan === words) by = 'words';
     }
     if (!plan && !doubt) {
       const heard = await wordsFor(link, speech);
@@ -986,27 +1002,25 @@ export async function judgeToFile(
         if (plan) by = 'english subtitle';
       }
     }
-    // A stretched or many-part plan checked part by part against the words,
-    // when they have been heard.
+    // A stretched or many-part plan for an English subtitle checked part by
+    // part against the words (English too), when they have been heard.
     let partsOff: string | undefined;
-    if (plan && (plan.ratio !== 1 || plan.parts.length > 1)) {
-      const kept = await speeches()
-        .get(link.fileKey)
-        .catch(() => undefined);
-      const words = (
-        speech.some((s) => s.words)
-          ? speech
-          : kept === 'none'
-            ? []
-            : (kept ?? [])
-      ).flatMap((s) => s.words ?? []);
+    if (
+      plan &&
+      (plan.ratio !== 1 || plan.parts.length > 1) &&
+      (await listedEnglish())
+    ) {
+      let heard: SpeechStretch[] = speech;
+      if (!speech.some((s) => s.words)) {
+        const kept = await speeches()
+          .get(link.fileKey)
+          .catch(() => undefined);
+        heard = kept && kept !== 'none' ? kept : [];
+      }
+      const words = heard.flatMap((s) => s.words ?? []);
       if (words.length) {
-        const check = checkParts(
-          plan,
-          timed.spans,
-          await wordCues(text, link),
-          words
-        );
+        // This subtitle's own lines, paired line for line with its times.
+        const check = checkParts(plan, timed.spans, parseSubtitle(text), words);
         if (check.off) {
           partsOff = `${check.off} of ${check.judged}`;
           plan = check.plan;

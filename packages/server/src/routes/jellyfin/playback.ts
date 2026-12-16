@@ -171,6 +171,13 @@ async function locate(
 /* A client retrying a failed play must not rerun the pipeline against an addon that is failing. */
 const EMPTY_MEMO_REUSE_MS = 30_000;
 
+/** The file a version plays, as subtitle sync keys it: one shape everywhere. */
+const fileOf = (s: MediaSourceRecord) => ({
+  url: s.url,
+  filename: s.filename,
+  size: s.size,
+});
+
 async function ensureMemo(
   loc: Located,
   /* `current` reruns a memo past its reuse window, `force` any memo. */
@@ -338,21 +345,16 @@ async function playbackInfo(req: Request, res: Response) {
   if (bodyOf(req).SkipSubtitles !== true) {
     // The file's fingerprint for subtitle add-ons, read on a play; the list
     // never waits for it: once had, add-ons are asked once more with it.
-    const source = memo.sources.find((s) => s.msid === target);
-    if (playing && source && !source.videoHash && source.size) {
-      const file = {
-        url: source.url,
-        filename: source.filename,
-        size: source.size,
-      };
-      const hash = knownVideoHash(file);
-      if (hash) {
-        source.videoHash = hash;
-        source.subtitlesEnriched = false;
-      } else void fileVideoHash(file).catch(() => undefined);
-    }
-    await enrichSourceSubtitles(loc.ctx, memo, target);
     const record = memo.sources.find((s) => s.msid === target);
+    let askAgain = false;
+    if (playing && record && !record.videoHash && record.size) {
+      const hash = knownVideoHash(fileOf(record));
+      if (hash) {
+        record.videoHash = hash;
+        askAgain = true;
+      } else void fileVideoHash(fileOf(record)).catch(() => undefined);
+    }
+    await enrichSourceSubtitles(loc.ctx, memo, target, askAgain);
     const made = record
       ? translationToMake(record, tracks.subtitleLanguages)
       : undefined;
@@ -365,11 +367,7 @@ async function playbackInfo(req: Request, res: Response) {
       subtitleSyncEnabled() &&
       (record.filename || record.size)
     ) {
-      const file = {
-        url: record.url,
-        filename: record.filename,
-        size: record.size,
-      };
+      const file = fileOf(record);
       void prepareFile(file, {
         subtitleComing: wantsAddedSubtitle(
           record,
@@ -421,14 +419,7 @@ async function playbackInfo(req: Request, res: Response) {
   const played = memo.sources.find((s) => s.msid === target);
   const subtitleScores =
     played && (played.filename || played.size)
-      ? {
-          msid: target,
-          scores: subtitleRanking({
-            url: played.url,
-            filename: played.filename,
-            size: played.size,
-          }),
-        }
+      ? { msid: target, scores: subtitleRanking(fileOf(played)) }
       : undefined;
   const sources = mediaSourcesFrom(req, loc.ctx, memo, {
     firstId: named?.msid ?? loc.itemId,

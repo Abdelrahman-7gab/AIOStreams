@@ -444,12 +444,14 @@ function fileExtrasFor(record: MediaSourceRecord): string {
 export async function enrichSourceSubtitles(
   ctx: JellyfinRequestContext,
   memo: PlaybackMemo,
-  msid?: string
+  msid?: string,
+  /** Ask the add-ons again (with what's newly known of the file), even when asked before. */
+  again = false
 ): Promise<void> {
   const record = msid
     ? memo.sources.find((s) => s.msid === msid)
     : memo.sources[0];
-  if (!record || record.notice || record.subtitlesEnriched) return;
+  if (!record || record.notice || (record.subtitlesEnriched && !again)) return;
   const extras = fileExtrasFor(record);
 
   const engine = await ctx.engine();

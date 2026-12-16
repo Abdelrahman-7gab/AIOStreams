@@ -198,6 +198,34 @@ describe('rankSubtitles', () => {
   });
 });
 
+describe('rankSubtitles: one bad subtitle', () => {
+  beforeEach(() => resetPausedHosts());
+  it('skips a missing subtitle without leaving its host alone', async () => {
+    const heard = heardAt((i) => i * 10_000);
+    const fetched: string[] = [];
+    const texts: Record<string, string | Error> = {
+      'https://h/gone': new Error('the subtitle answered 404'),
+      'https://h/ok': srt(subtitle()),
+    };
+    const scores = await rankSubtitles(
+      ['https://h/gone', 'https://h/ok'],
+      heard,
+      {
+        text: async (url) => {
+          fetched.push(url);
+          const t = texts[url];
+          if (t instanceof Error) throw t;
+          return t;
+        },
+        kept: async () => undefined,
+        keep: async () => undefined,
+      }
+    );
+    assert.equal(scores.get('https://h/ok'), 1);
+    assert.deepEqual(fetched, ['https://h/gone', 'https://h/ok']);
+  });
+});
+
 describe('rankedOrder', () => {
   const english = (u: string) => u.startsWith('en');
   it('puts the best English first in English’s places, misfits last; others stay', () => {
