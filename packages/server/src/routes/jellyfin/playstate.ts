@@ -2,6 +2,7 @@ import { Router, type Request } from 'express';
 import {
   channelOf,
   checkInWatchSession,
+  isIdleHeartbeat,
   closeWatchSession,
   encodeItemId,
   getWatchStateProvider,
@@ -355,6 +356,15 @@ async function progressed(
     existing?.endedAt != null &&
     existing.itemKey === event.identity.itemKey &&
     Date.now() - existing.endedAt < LATE_TICK_MS
+  )
+    return;
+  // Keeps the session alive without undoing a mark or a removal made since.
+  if (
+    isIdleHeartbeat(existing, {
+      itemKey: event.identity.itemKey,
+      paused,
+      positionMs,
+    })
   )
     return;
   await getWatchStateProvider().record(ctx.watch, event);
