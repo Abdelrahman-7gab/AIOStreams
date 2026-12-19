@@ -67,3 +67,13 @@ describe('readChapters', () => {
     assert.deepEqual(readChapters(bytes), [70_000]);
   });
 });
+
+describe('readChapters with several editions', () => {
+  it('reads the edition flagged default, as players show it', () => {
+    const bytes = Uint8Array.from([
+      ...edition([atom(10_000)]),
+      ...el(0x45b9, [...el(0x45db, [1]), ...atom(20_000)]),
+    ]);
+    assert.deepEqual(readChapters(bytes), [20_000]);
+  });
+});

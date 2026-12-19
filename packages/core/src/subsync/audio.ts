@@ -283,8 +283,11 @@ export function languageCode(tag: string | undefined): string | undefined {
   return BIBLIOGRAPHIC[base] ?? iso6392ToIso6391(base);
 }
 
-const EXTRA_TITLE = /comment|descri|narrat|\bAD\b/i;
-const DUB_TITLE = /\bdub/i;
+const EXTRA_TITLE = /comment|descri|narrat/i;
+/** "AD" only in capitals: a plain "ad" in a title is no audio description. */
+const AD_TITLE = /\bAD\b/;
+/** "Dub", "Dubbed", "Dubbing", not "Dublin" or "Dubai". */
+const DUB_TITLE = /\bdub(?:bed|bing|s)?\b/i;
 
 /**
  * The track whose speech the subtitles were written to: the original
@@ -299,7 +302,8 @@ export function pickAudioTrack(
 ): { track: AudioTrack; why: string } | undefined {
   if (!tracks.length) return undefined;
   const isExtra = (t: AudioTrack) =>
-    t.extra || (!!t.title && EXTRA_TITLE.test(t.title));
+    t.extra ||
+    (!!t.title && (EXTRA_TITLE.test(t.title) || AD_TITLE.test(t.title)));
   const isDub = (t: AudioTrack) =>
     t.dub || (!!t.title && DUB_TITLE.test(t.title));
   const plain = tracks.filter((t) => !isExtra(t));
@@ -527,11 +531,12 @@ export async function readStretches(
   try {
     const file = await httpReader(url, abort.signal, {}, SPEECH_READ_CAP);
     return await withLoopbackUrl(file, async (local) => {
-      // The same track the first read heard.
+      // The same track the first read heard: the same tracks give the same
+      // pick. Without them the pick could differ, so nothing is read.
       const probed = await probeAudio(local, appConfig.mediaInfo.ffprobePath);
-      const map = mapOf(
-        pickAudioTrack(probed?.tracks ?? [], originalLanguage)?.track
-      );
+      if (!probed?.tracks.length)
+        throw new Error('could not list the audio tracks');
+      const map = mapOf(pickAudioTrack(probed.tracks, originalLanguage)?.track);
       const audio = await Promise.all(
         startsMs.map((ms) => stretchAudio(local, ms / 1000, map))
       );

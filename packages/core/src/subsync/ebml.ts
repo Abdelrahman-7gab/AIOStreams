@@ -33,6 +33,7 @@ export const FILE_DATA = 0x465c;
 export const CHAPTERS = 0x1043a770;
 export const EDITION_ENTRY = 0x45b9;
 export const EDITION_FLAG_ORDERED = 0x45dd;
+export const EDITION_FLAG_DEFAULT = 0x45db;
 export const CHAPTER_ATOM = 0xb6;
 export const CHAPTER_TIME_START = 0x91;
 export const CHAPTER_FLAG_HIDDEN = 0x98;

@@ -33,11 +33,18 @@ describe('subtitleLogId', () => {
 describe('translationSource', () => {
   it('points a Make entry at the subtitle it translates', () => {
     assert.equal(
-      translationSource(`https://submaker.example/addon/${CONFIG}/translate/v3_456/ara.srt?x=1`),
+      translationSource(
+        `https://submaker.example/addon/${CONFIG}/translate/v3_456/ara.srt?x=1`
+      ),
       `https://submaker.example/addon/${CONFIG}/subtitle/v3_456/eng.srt`
     );
   });
   it('leaves other subtitles alone', () => {
-    assert.equal(translationSource(`https://submaker.example/addon/${CONFIG}/subtitle/subdl_1/eng.srt`), null);
+    assert.equal(
+      translationSource(
+        `https://submaker.example/addon/${CONFIG}/subtitle/subdl_1/eng.srt`
+      ),
+      null
+    );
   });
 });

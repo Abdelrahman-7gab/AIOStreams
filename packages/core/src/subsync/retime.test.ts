@@ -158,5 +158,11 @@ describe('readTimes and applyPlan', () => {
     assert.equal(isNonDialogue('Me - and you', false), false);
     assert.equal(isNonDialogue('Me - and you', true), true);
     assert.equal(isNonDialogue('', false), true);
+    // An aside on both sides of speech is still speech.
+    assert.equal(isNonDialogue('(laughs) I know (sighs)', false), false);
+    assert.equal(isNonDialogue('[Bob] Get down! [gunshot]', false), false);
+    // Two asides, one per row, say nothing.
+    assert.equal(isNonDialogue('(laughs)\n- (sighs)', false), true);
+    assert.equal(isNonDialogue('(unclosed', false), false);
   });
 });

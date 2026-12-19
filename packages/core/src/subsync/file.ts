@@ -37,6 +37,7 @@ import {
   CUES,
   EBML,
   EDITION_ENTRY,
+  EDITION_FLAG_DEFAULT,
   EDITION_FLAG_ORDERED,
   FILE_DATA,
   FILE_MIME_TYPE,
@@ -339,15 +340,19 @@ function readCues(
  * or disabled chapters are left out, and the one at the very start.
  */
 export function readChapters(bytes: Uint8Array): number[] {
+  // The edition players show: the one flagged default, else the first.
+  let first: number[] | null = null;
   for (const edition of children(bytes, 0, bytes.length)) {
     if (edition.id !== EDITION_ENTRY || !whole(bytes, edition)) continue;
     const data = dataOf(bytes, edition);
     let ordered = false;
+    let isDefault = false;
     const starts: number[] = [];
     for (const field of children(data, 0, data.length)) {
       if (!whole(data, field)) continue;
       const value = dataOf(data, field);
       if (field.id === EDITION_FLAG_ORDERED) ordered = uint(value) === 1;
+      if (field.id === EDITION_FLAG_DEFAULT) isDefault = uint(value) === 1;
       if (field.id !== CHAPTER_ATOM) continue;
       let startNs = -1;
       let shown = true;
@@ -363,12 +368,14 @@ export function readChapters(bytes: Uint8Array): number[] {
       if (shown && startNs >= 0) starts.push(startNs / 1e6);
     }
     if (ordered) continue;
-    return starts
+    const marks = starts
       .filter((ms) => ms >= 1000)
       .sort((a, b) => a - b)
       .filter((ms, i, all) => i === 0 || ms - all[i - 1] >= 1000);
+    if (isDefault) return marks;
+    first ??= marks;
   }
-  return [];
+  return first ?? [];
 }
 
 async function readElement(

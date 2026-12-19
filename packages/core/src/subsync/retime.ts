@@ -66,14 +66,29 @@ const PAIRED: Record<string, string> = {
 const MARKUP = /<[^>]+>|\{\\[^}]*\}/g;
 const NOTES = /^[\s♪♫♬♩🎵🎶]*$/u;
 
+/** What `text` says outside paired brackets, less dashes and punctuation. */
+function outsideBrackets(text: string): string {
+  let out = '';
+  const open: string[] = [];
+  for (const ch of text) {
+    if (PAIRED[ch]) open.push(PAIRED[ch]);
+    else if (open.length && ch === open[open.length - 1]) open.pop();
+    else if (!open.length) out += ch;
+  }
+  // An unclosed bracket isn't an aside: the line is read as it is.
+  if (open.length) return text;
+  return out.replace(/[\s\-–—.,!?…:;"'♪♫♬♩]/gu, '');
+}
+
 export function isNonDialogue(text: string, atEdge: boolean): boolean {
   const content = text
     .replace(MARKUP, '')
     .replace(/\\[Nnh]/g, ' ')
     .trim();
   if (!content) return true;
-  const close = PAIRED[content[0]];
-  if (close && content.endsWith(close)) return true;
+  // Only bracketed parts ("(laughs)", "[door slams]"), not speech with an
+  // aside ("(laughs) I know", "[Bob] Get down!").
+  if (PAIRED[content[0]] && !outsideBrackets(content)) return true;
   if (NOTES.test(content)) return true;
   if (atEdge && (/english/i.test(content) || content.includes(' - ')))
     return true;

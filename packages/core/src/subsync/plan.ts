@@ -313,9 +313,21 @@ function planAt(
     const next = new Float64Array(k);
     for (let j = 0; j < k; j++) {
       const stay = score[j];
-      const change = score[best] - costOf(i, delays[best], delays[j]);
-      back[j] = stay >= change ? j : best;
-      next[j] = Math.max(stay, change) + fits[i][j];
+      // A change's cost depends on where it comes from once chapters halve
+      // some, so every delay is a candidate; without them the best one wins.
+      let source = best;
+      let change = score[best] - costOf(i, delays[best], delays[j]);
+      if (cutsMs.length)
+        for (let m = 0; m < k; m++) {
+          if (m === j) continue;
+          const c = score[m] - costOf(i, delays[m], delays[j]);
+          if (c > change) {
+            change = c;
+            source = m;
+          }
+        }
+      back[j] = stay >= change || source === j ? j : source;
+      next[j] = (source === j ? stay : Math.max(stay, change)) + fits[i][j];
     }
     from.push(back);
     score.set(next);

@@ -74,25 +74,30 @@ router.get(
       // name and size; these map them back to the file.
       if (subtitleSyncEnabled() && req.userData.uuid) {
         const uuid = req.userData.uuid;
-        void streamContext
-          .getMetadata()
-          .catch(() => undefined)
-          .then((metadata) =>
-            rememberOffered(
-              uuid,
-              type,
-              id,
-              (transformed.streams ?? []).map((s) => ({
-                url: s.url ?? '',
-                filename: s.behaviorHints?.filename ?? undefined,
-                size: s.behaviorHints?.videoSize ?? undefined,
-                originalLanguage: metadata?.originalLanguage,
-              }))
-            )
-          )
-          .catch((error) =>
-            logger.warn({ error }, 'could not remember the offered files')
+        const offered = (originalLanguage?: string) =>
+          rememberOffered(
+            uuid,
+            type,
+            id,
+            (transformed.streams ?? []).map((s) => ({
+              url: s.url ?? '',
+              filename: s.behaviorHints?.filename ?? undefined,
+              size: s.behaviorHints?.videoSize ?? undefined,
+              originalLanguage,
+            }))
           );
+        const warn = (error: unknown) =>
+          logger.warn({ error }, 'could not remember the offered files');
+        // Kept now, for a play that starts at once; again with the title's
+        // original language when its details arrive (usually already fetched).
+        void offered()
+          .then(() => streamContext.getMetadata())
+          .then((metadata) =>
+            metadata?.originalLanguage
+              ? offered(metadata.originalLanguage)
+              : undefined
+          )
+          .catch(warn);
       }
     } catch (error) {
       let errorMessage =

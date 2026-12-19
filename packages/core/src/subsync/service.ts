@@ -198,11 +198,11 @@ async function extraSpeechFor(
   return { extra, reading: true };
 }
 
-/** An English subtitle's lines, timed to its file by its words: what other languages are timed against. */
 /** Where the file's chapters start: likely places for a cut. */
 const chapterMarks = () =>
   Cache.getInstance<string, number[]>('subsync-chapters', undefined, 'sql');
 
+/** An English subtitle's lines, timed to its file: what other languages are timed against. */
 const englishTimings = () =>
   Cache.getInstance<string, Span[] | 'none'>(
     'subsync-english',
@@ -852,7 +852,15 @@ async function substituteEnglish(
       .catch(() => undefined);
     if (outcome !== 'retimed' && outcome !== 'in-time') continue;
     try {
-      const kept = outcome === 'retimed' ? await synced().get(token) : null;
+      // A retimed one only as retimed: its outcome can be kept before its
+      // text, or outlive it, and the original isn't in time.
+      const kept =
+        outcome === 'retimed'
+          ? await synced()
+              .get(token)
+              .catch(() => undefined)
+          : undefined;
+      if (outcome === 'retimed' && !kept) continue;
       const answer = kept
         ? {
             body: Buffer.from(kept.body, 'latin1'),
@@ -1087,9 +1095,7 @@ async function englishFor(
       ).plan;
       if (!plan) continue;
       const spans = movedBy(timed.dialogue, plan);
-      await englishTimings()
-        .set(link.fileKey, spans, REFERENCE_TTL_S)
-        .catch(() => undefined);
+      await storeEnglish(link.fileKey, spans, 'words');
       return spans;
     } catch {
       /* the next one */
@@ -1101,6 +1107,60 @@ async function englishFor(
       .set(link.fileKey, 'none', NO_REFERENCE_TTL_S)
       .catch(() => undefined);
   return null;
+}
+
+/** How the kept English timings were made, strongest last. */
+const ENGLISH_BY = ['speech', 'words', 'file subtitle'] as const;
+type EnglishBy = (typeof ENGLISH_BY)[number];
+const englishMadeBy = () =>
+  Cache.getInstance<string, EnglishBy>('subsync-english-by', undefined, 'sql');
+
+/**
+ * Keeps `spans` as the file's English timings unless ones made a stronger way
+ * are kept: a speech-only plan never replaces timings words or the file's own
+ * subtitle made. Timings kept before this was recorded were made by words.
+ */
+async function storeEnglish(
+  fileKey: string,
+  spans: Span[],
+  by: EnglishBy
+): Promise<boolean> {
+  const kept = await englishTimings()
+    .get(fileKey)
+    .catch(() => undefined);
+  if (kept && kept !== 'none') {
+    const keptBy =
+      (await englishMadeBy()
+        .get(fileKey)
+        .catch(() => undefined)) ?? 'words';
+    if (ENGLISH_BY.indexOf(keptBy) > ENGLISH_BY.indexOf(by)) return false;
+  }
+  await englishTimings()
+    .set(fileKey, spans, REFERENCE_TTL_S)
+    .catch(() => undefined);
+  await englishMadeBy()
+    .set(fileKey, by, REFERENCE_TTL_S)
+    .catch(() => undefined);
+  return true;
+}
+
+/**
+ * Whether hearing the file's words could give English timings: none kept, none
+ * found missing within the hour, and an English subtitle to try. Spares a
+ * transcription whose result nothing would use.
+ */
+async function englishWorthHearing(link: SyncLink): Promise<boolean> {
+  const kept = await englishTimings()
+    .get(link.fileKey)
+    .catch(() => undefined);
+  if (kept) return false;
+  const listed =
+    (await listedSubtitles()
+      .get(link.fileKey)
+      .catch(() => undefined)) ?? [];
+  return listed.some(
+    (l) => l.english && l.url !== link.subtitleUrl && checkedAhead(l.url)
+  );
 }
 
 /** How `link`'s subtitle was listed: English, another language, or not listed. */
@@ -1125,10 +1185,15 @@ async function keepEnglish(
   plan: RetimePlan | null,
   by: string
 ): Promise<void> {
-  if (!plan || (await listedAs(link)) !== 'english') return;
-  await englishTimings()
-    .set(link.fileKey, movedBy(timed.dialogue, plan), REFERENCE_TTL_S)
-    .catch(() => undefined);
+  // Timings made from the kept English add nothing to it.
+  if (!plan || !(ENGLISH_BY as readonly string[]).includes(by)) return;
+  if ((await listedAs(link)) !== 'english') return;
+  const stored = await storeEnglish(
+    link.fileKey,
+    movedBy(timed.dialogue, plan),
+    by as EnglishBy
+  );
+  if (!stored) return;
   logger.info(
     {
       fileKey: link.fileKey.slice(0, 12),
@@ -1181,9 +1246,11 @@ export async function judgeToFile(
     // whose timing speech and words both checked, before speech alone.
     let englishLines: number | undefined;
     if (listed === 'other') {
-      const english = await englishFor(link, null).then(
-        async (kept) => kept ?? englishFor(link, await wordsFor(link, speech))
-      );
+      const english =
+        (await englishFor(link, null)) ??
+        ((await englishWorthHearing(link))
+          ? await englishFor(link, await wordsFor(link, speech))
+          : null);
       englishLines = english?.length;
       const byEnglish = english ? planRetime(english, timed.dialogue) : null;
       logger.info(
@@ -1206,12 +1273,6 @@ export async function judgeToFile(
         by = 'english subtitle';
       }
     }
-    const listedEnglish = async () =>
-      (
-        await listedSubtitles()
-          .get(link.fileKey)
-          .catch(() => undefined)
-      )?.some((l) => l.english && l.url === link.subtitleUrl) ?? false;
     const byWords = async (heard: SpeechStretch[] | null) => {
       if (!heard) return null;
       const found = planFromWords(
@@ -1220,17 +1281,19 @@ export async function judgeToFile(
         fileEndOf(heard)
       ).plan;
       // Kept as English timings only for a subtitle listed as English.
-      if (found && (await listedEnglish()))
-        await englishTimings()
-          .set(link.fileKey, movedBy(timed.dialogue, found), REFERENCE_TTL_S)
-          .catch(() => undefined);
+      if (found && listed === 'english')
+        await storeEnglish(
+          link.fileKey,
+          movedBy(timed.dialogue, found),
+          'words'
+        );
       return found;
     };
     // A speech plan that only just passed is checked against the words; an
     // unchecked one leaves the subtitle as it is.
     let doubt: Doubt | undefined;
     if (by === 'speech' && plan && speechDoubtful(match)) {
-      const english = await listedEnglish();
+      const english = listed === 'english';
       const words = english
         ? await byWords(await wordsFor(link, speech))
         : null;
@@ -1259,7 +1322,7 @@ export async function judgeToFile(
     if (
       plan &&
       (plan.ratio !== 1 || plan.parts.length > 1) &&
-      (await listedEnglish())
+      listed === 'english'
     ) {
       let heard: SpeechStretch[] = speech;
       if (!speech.some((s) => s.words)) {

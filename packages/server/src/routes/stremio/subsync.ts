@@ -84,10 +84,9 @@ router.get(
           'addon stand-in: broken or removed'
         );
       res.setHeader('Content-Type', answer.contentType);
-      res.setHeader(
-        'X-Subtitle-Synced',
-        answer.substitute ? 'substitute' : answer.synced ? 'yes' : 'no'
-      );
+      let syncedAs = answer.synced ? 'yes' : 'no';
+      if (answer.substitute) syncedAs = 'substitute';
+      res.setHeader('X-Subtitle-Synced', syncedAs);
       // A file still loading, or timings not there yet: the same address can be
       // timed to another file later, so a player keeps no copy. Otherwise briefly.
       res.setHeader(
