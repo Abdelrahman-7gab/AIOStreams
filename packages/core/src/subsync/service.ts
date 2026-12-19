@@ -1429,6 +1429,8 @@ export async function judgeToFile(
       .catch(() => null);
   // A track of another language or cut than the subtitle's (a French track
   // on a MULTI release) can fail to place a subtitle the speech still can.
+  // Speech still being read, or no read free: judged again soon, not kept.
+  let waitingForAudio = false;
   if (!plan && mode === 'on') {
     logger.info(
       {
@@ -1439,6 +1441,7 @@ export async function judgeToFile(
     );
     const heard = await bySpeech();
     if (heard.body !== null || heard.outcome === 'in-time') return heard;
+    waitingForAudio = !!heard.provisional || heard.outcome === 'unchecked';
   }
   if (!plan) {
     logger.debug(
@@ -1454,6 +1457,7 @@ export async function judgeToFile(
       outcome: 'unmatched',
       lines,
       reference: 'file subtitle',
+      provisional: waitingForAudio || undefined,
     };
   }
   return planned(timed, plan, link, 'file subtitle');
