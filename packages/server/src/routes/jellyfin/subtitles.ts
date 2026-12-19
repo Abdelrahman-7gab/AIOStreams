@@ -337,6 +337,7 @@ async function subtitleHandler(req: Request, res: Response) {
           url: playing.url,
           filename: playing.filename,
           size: playing.size,
+          originalLanguage: memo.titleMetadata?.originalLanguage,
         }).catch(() => undefined)
       : undefined;
   const key = `${track.url}|${to}${sync ? `|${sync.link.fileKey}` : ''}`;

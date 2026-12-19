@@ -2,6 +2,10 @@ import { describe, it, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   fileEndOf,
+  gateByWords,
+  languageCode,
+  pickAudioTrack,
+  type AudioTrack,
   planFromSpeech,
   settleDoubtful,
   speechDoubtful,
@@ -225,5 +229,102 @@ describe('doubtful speech plans', () => {
       plan: null,
       doubt: 'not english',
     });
+  });
+});
+
+describe('pickAudioTrack', () => {
+  const track = (
+    index: number,
+    extra: Partial<AudioTrack> = {}
+  ): AudioTrack => ({
+    index,
+    isDefault: false,
+    original: false,
+    dub: false,
+    extra: false,
+    ...extra,
+  });
+
+  it("hears the title's original language, not the dub listed first", () => {
+    // Jogos.Vorazes…DUAL: the Portuguese dub first and default, English after.
+    const tracks = [
+      track(1, { language: 'por', isDefault: true }),
+      track(2, { language: 'eng' }),
+    ];
+    assert.equal(pickAudioTrack(tracks, 'en')?.track.index, 2);
+    assert.equal(pickAudioTrack(tracks, 'en')?.why, 'original language');
+    // Unknown original language: the default, as before.
+    assert.equal(pickAudioTrack(tracks)?.track.index, 1);
+  });
+
+  it('prefers a track flagged original over the language', () => {
+    const tracks = [
+      track(1, { language: 'eng', isDefault: true }),
+      track(2, { language: 'jpn', original: true }),
+    ];
+    assert.equal(pickAudioTrack(tracks, 'en')?.track.index, 2);
+  });
+
+  it('passes over commentary, audio description and dubs', () => {
+    const tracks = [
+      track(1, {
+        language: 'eng',
+        title: "Director's Commentary",
+        isDefault: true,
+      }),
+      track(2, { language: 'eng', extra: true }),
+      track(3, { language: 'eng', title: 'English Dub' }),
+      track(4, { language: 'jpn' }),
+    ];
+    assert.equal(pickAudioTrack(tracks)?.track.index, 4);
+    // The original language matched, an undubbed track of it first.
+    assert.equal(pickAudioTrack(tracks, 'ja')?.track.index, 4);
+  });
+
+  it('reads two- and three-letter tags alike', () => {
+    assert.equal(languageCode('eng'), 'en');
+    assert.equal(languageCode('ger'), 'de');
+    assert.equal(languageCode('pt-BR'), 'pt');
+    assert.equal(languageCode('und'), undefined);
+    const tracks = [
+      track(1, { language: 'fre' }),
+      track(2, { language: 'ger' }),
+    ];
+    assert.equal(pickAudioTrack(tracks, 'de')?.track.index, 2);
+  });
+});
+
+describe('gateByWords', () => {
+  const word = (atMs: number) => ({ word: 'w', atMs });
+  it('leaves out long speech with no words heard in it', () => {
+    const stretch: SpeechStretch = {
+      startMs: 0,
+      endMs: 20_000,
+      speech: [
+        { startMs: 1000, endMs: 3000 },
+        // Six seconds of "speech" and not one word: a song.
+        { startMs: 5000, endMs: 11_000 },
+        { startMs: 12_000, endMs: 12_800 },
+      ],
+      words: [1200, 1500, 1900, 2300, 2600, 2900, 14_000, 15_000].map(word),
+    };
+    const { kept, dropped } = gateByWords([stretch]);
+    assert.equal(dropped, 1);
+    // The short span stays: short words are easily missed.
+    assert.deepEqual(kept[0].speech, [
+      { startMs: 1000, endMs: 3000 },
+      { startMs: 12_000, endMs: 12_800 },
+    ]);
+  });
+
+  it('trusts the detector where few or no words were heard (another language)', () => {
+    const stretch: SpeechStretch = {
+      startMs: 0,
+      endMs: 20_000,
+      speech: [{ startMs: 5000, endMs: 11_000 }],
+      words: [word(100)],
+    };
+    assert.equal(gateByWords([stretch]).dropped, 0);
+    assert.equal(gateByWords([{ ...stretch, words: undefined }]).dropped, 0);
   });
 });

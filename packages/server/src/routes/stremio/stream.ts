@@ -72,19 +72,28 @@ router.get(
       res.status(200).json(transformed);
       // The subtitle request that follows a play names the file only by its
       // name and size; these map them back to the file.
-      if (subtitleSyncEnabled() && req.userData.uuid)
-        void rememberOffered(
-          req.userData.uuid,
-          type,
-          id,
-          (transformed.streams ?? []).map((s) => ({
-            url: s.url ?? '',
-            filename: s.behaviorHints?.filename ?? undefined,
-            size: s.behaviorHints?.videoSize ?? undefined,
-          }))
-        ).catch((error) =>
-          logger.warn({ error }, 'could not remember the offered files')
-        );
+      if (subtitleSyncEnabled() && req.userData.uuid) {
+        const uuid = req.userData.uuid;
+        void streamContext
+          .getMetadata()
+          .catch(() => undefined)
+          .then((metadata) =>
+            rememberOffered(
+              uuid,
+              type,
+              id,
+              (transformed.streams ?? []).map((s) => ({
+                url: s.url ?? '',
+                filename: s.behaviorHints?.filename ?? undefined,
+                size: s.behaviorHints?.videoSize ?? undefined,
+                originalLanguage: metadata?.originalLanguage,
+              }))
+            )
+          )
+          .catch((error) =>
+            logger.warn({ error }, 'could not remember the offered files')
+          );
+      }
     } catch (error) {
       let errorMessage =
         error instanceof Error ? error.message : 'Unknown error';

@@ -12,6 +12,11 @@ import type { FileSubtitle, SubtitleKind } from './file-subtitle.js';
 import {
   ATTACHED_FILE,
   ATTACHMENTS,
+  CHAPTER_ATOM,
+  CHAPTER_FLAG_ENABLED,
+  CHAPTER_FLAG_HIDDEN,
+  CHAPTER_TIME_START,
+  CHAPTERS,
   CLUSTER,
   CODEC_ID,
   CODEC_PRIVATE,
@@ -31,6 +36,8 @@ import {
   CUE_TRACK_POSITIONS,
   CUES,
   EBML,
+  EDITION_ENTRY,
+  EDITION_FLAG_ORDERED,
   FILE_DATA,
   FILE_MIME_TYPE,
   FILE_NAME,
@@ -105,6 +112,8 @@ export interface MkvFile {
   /** Every cluster the index points at, by time. */
   clusters: { timeMs: number; at: number }[];
   firstCluster?: number;
+  /** Where the file's chapters start, past the first; empty without chapters. */
+  chaptersMs: number[];
 }
 
 /* eslint-disable lingui/no-unlocalized-strings -- Matroska codec ids */
@@ -324,6 +333,44 @@ function readCues(
   };
 }
 
+/**
+ * Where a file's chapters start, from its first plain edition: an ordered
+ * edition plays parts of other files, so its times aren't this file's. Hidden
+ * or disabled chapters are left out, and the one at the very start.
+ */
+export function readChapters(bytes: Uint8Array): number[] {
+  for (const edition of children(bytes, 0, bytes.length)) {
+    if (edition.id !== EDITION_ENTRY || !whole(bytes, edition)) continue;
+    const data = dataOf(bytes, edition);
+    let ordered = false;
+    const starts: number[] = [];
+    for (const field of children(data, 0, data.length)) {
+      if (!whole(data, field)) continue;
+      const value = dataOf(data, field);
+      if (field.id === EDITION_FLAG_ORDERED) ordered = uint(value) === 1;
+      if (field.id !== CHAPTER_ATOM) continue;
+      let startNs = -1;
+      let shown = true;
+      for (const part of children(value, 0, value.length)) {
+        if (!whole(value, part)) continue;
+        const v = dataOf(value, part);
+        if (part.id === CHAPTER_TIME_START) startNs = uint(v);
+        else if (part.id === CHAPTER_FLAG_HIDDEN && uint(v) === 1)
+          shown = false;
+        else if (part.id === CHAPTER_FLAG_ENABLED && uint(v) === 0)
+          shown = false;
+      }
+      if (shown && startNs >= 0) starts.push(startNs / 1e6);
+    }
+    if (ordered) continue;
+    return starts
+      .filter((ms) => ms >= 1000)
+      .sort((a, b) => a - b)
+      .filter((ms, i, all) => i === 0 || ms - all[i - 1] >= 1000);
+  }
+  return [];
+}
+
 async function readElement(
   reader: ByteReader,
   at: number,
@@ -465,6 +512,12 @@ export async function openMatroska(
         scaleMs = uint(dataOf(info, field)) / 1e6 || 1;
     }
   }
+  const chaptersAt = at(CHAPTERS);
+  const chapterBytes =
+    chaptersAt === undefined
+      ? null
+      : await readElement(reader, chaptersAt, CHAPTERS).catch(() => null);
+  const chaptersMs = chapterBytes ? readChapters(chapterBytes) : [];
   const attachmentsAt = at(ATTACHMENTS);
   const cuesAt = at(CUES);
   const cueBytes =
@@ -491,5 +544,6 @@ export async function openMatroska(
     attachmentsAt,
     ...index,
     firstCluster,
+    chaptersMs,
   };
 }

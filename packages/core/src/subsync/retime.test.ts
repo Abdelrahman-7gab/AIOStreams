@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyPlan, readTimes } from './retime.js';
+import { applyPlan, isNonDialogue, readTimes } from './retime.js';
 import type { RetimePlan } from './plan.js';
 
 const plan = (delays: number[], ratio = 1): RetimePlan => ({
@@ -96,5 +96,67 @@ describe('readTimes and applyPlan', () => {
 
   it('reads nothing from a body without times', () => {
     assert.equal(readTimes('just some text\nno cues here'), null);
+  });
+
+  it('gives lines that are not dialogue no time to match on', () => {
+    const srt = [
+      '1',
+      '00:00:01,000 --> 00:00:02,000',
+      'Subtitles by someone - www.example.org',
+      '',
+      '2',
+      '00:00:05,000 --> 00:00:06,000',
+      '[door slams]',
+      '',
+      '3',
+      '00:00:07,000 --> 00:00:08,000',
+      '<i>♪ ♪</i>',
+      '',
+      '4',
+      '00:00:09,000 --> 00:00:10,000',
+      '[gasps]',
+      'What was that?',
+      '',
+      '5',
+      '00:00:11,000 --> 00:00:12,000',
+      'Nothing - go back to sleep.',
+      '',
+      '6',
+      '00:00:13,000 --> 00:00:14,000',
+      'Okay.',
+      '',
+    ].join('\n');
+    const timed = readTimes(srt)!;
+    assert.equal(timed.spans.length, 6);
+    assert.deepEqual(
+      timed.dialogue.map((s) => s.endMs - s.startMs),
+      [0, 0, 0, 1000, 1000, 1000]
+    );
+    // Times and lines themselves are untouched: every line is still moved.
+    assert.deepEqual(timed.spans[1], { startMs: 5000, endMs: 6000 });
+  });
+
+  it("reads an ASS line's text after its fields", () => {
+    const ass = [
+      '[Events]',
+      'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+      'Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hello, you',
+      'Dialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\\i1}(laughing){\\i0}',
+      'Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,Bye',
+    ].join('\n');
+    const timed = readTimes(ass)!;
+    assert.deepEqual(
+      timed.dialogue.map((s) => s.endMs - s.startMs),
+      [1000, 0, 1000]
+    );
+  });
+
+  it('tells dialogue from sound notes and credits', () => {
+    assert.equal(isNonDialogue('(sighs)', false), true);
+    assert.equal(isNonDialogue('【音楽】', false), true);
+    assert.equal(isNonDialogue('(sighs) Fine.', false), false);
+    assert.equal(isNonDialogue('Me - and you', false), false);
+    assert.equal(isNonDialogue('Me - and you', true), true);
+    assert.equal(isNonDialogue('', false), true);
   });
 });

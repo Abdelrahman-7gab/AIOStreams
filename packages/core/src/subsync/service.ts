@@ -70,6 +70,8 @@ export interface OfferedFile {
   url: string;
   filename?: string;
   size?: number;
+  /** The title's original language (`en`, `ja`), when known: its audio track is the one heard. */
+  originalLanguage?: string;
 }
 
 /** A synced subtitle link: the subtitle it retimes and the file it is timed to. */
@@ -78,6 +80,8 @@ export interface SyncLink {
   fileUrl: string;
   /** What the file's timings are kept under, the same for every link to it. */
   fileKey: string;
+  /** The title's original language, when known. */
+  originalLanguage?: string;
 }
 
 /*
@@ -158,7 +162,12 @@ async function extraSpeechFor(
   if (!fresh.length || readingExtra.size >= MAX_EXTRA_READS)
     return { extra, reading: false };
   const started = Date.now();
-  const work = readStretches(selfRouted(link.fileUrl), fresh, SPEECH_TIMEOUT_MS)
+  const work = readStretches(
+    selfRouted(link.fileUrl),
+    fresh,
+    SPEECH_TIMEOUT_MS,
+    link.originalLanguage
+  )
     .then(async (read) => {
       await extraSpeeches().set(
         link.fileKey,
@@ -190,6 +199,10 @@ async function extraSpeechFor(
 }
 
 /** An English subtitle's lines, timed to its file by its words: what other languages are timed against. */
+/** Where the file's chapters start: likely places for a cut. */
+const chapterMarks = () =>
+  Cache.getInstance<string, number[]>('subsync-chapters', undefined, 'sql');
+
 const englishTimings = () =>
   Cache.getInstance<string, Span[] | 'none'>(
     'subsync-english',
@@ -369,12 +382,16 @@ export async function rememberSubtitles(
   file: OfferedFile,
   list: ListedSubtitle[]
 ): Promise<void> {
-  // Only English ones are used, so the cap counts only those.
-  const usable = list.filter((l) => l.english && /^https?:\/\//.test(l.url));
-  if (!usable.length || !(file.filename || file.size)) return;
+  // English ones are timed against and ranked; the others are kept to know
+  // a subtitle is in another language, which is timed to the synced English.
+  const linked = list.filter((l) => /^https?:\/\//.test(l.url));
+  const english = linked.filter((l) => l.english).slice(0, MAX_LISTED);
+  const others = linked.filter((l) => !l.english).slice(0, MAX_LISTED);
+  if (!(english.length + others.length) || !(file.filename || file.size))
+    return;
   await listedSubtitles().set(
     fileKeyOf(file),
-    usable.slice(0, MAX_LISTED),
+    [...english, ...others],
     LINK_TTL_S
   );
 }
@@ -450,7 +467,12 @@ export async function prepareFile(
   file: OfferedFile,
   opts: { subtitleComing?: boolean } = {}
 ): Promise<void> {
-  const link = { subtitleUrl: '', fileUrl: file.url, fileKey: fileKeyOf(file) };
+  const link: SyncLink = {
+    subtitleUrl: '',
+    fileUrl: file.url,
+    fileKey: fileKeyOf(file),
+    originalLanguage: file.originalLanguage,
+  };
   const reference = await referenceFor(link);
   // Measuring reads every file at play; in use, only when a subtitle will need
   // it: the player turns one on by itself, so the read starts with the video.
@@ -486,7 +508,12 @@ export async function createSyncLink(
 ): Promise<{ token: string; link: SyncLink }> {
   const fileKey = fileKeyOf(file);
   const token = hash(`${subtitleUrl}|${fileKey}`);
-  const link = { subtitleUrl, fileUrl: file.url, fileKey };
+  const link: SyncLink = {
+    subtitleUrl,
+    fileUrl: file.url,
+    fileKey,
+    ...(file.originalLanguage && { originalLanguage: file.originalLanguage }),
+  };
   await links().set(token, link, LINK_TTL_S);
   return { token, link };
 }
@@ -507,8 +534,18 @@ export function referenceFor(link: SyncLink): Promise<Span[] | null> {
     try {
       const url = await finalUrl(link.fileUrl, FILE_TIMEOUT_MS);
       const why: string[] = [];
-      const tracks = await readFileTimings(url, FILE_TIMEOUT_MS, why);
+      const chaptersMs: number[] = [];
+      const tracks = await readFileTimings(
+        url,
+        FILE_TIMEOUT_MS,
+        why,
+        chaptersMs
+      );
       reference = tracks ? pickReference(tracks) : null;
+      if (reference && chaptersMs.length)
+        await chapterMarks()
+          .set(link.fileKey, chaptersMs, REFERENCE_TTL_S)
+          .catch(() => undefined);
       // Info: which files have no subtitle of their own to time against.
       logger.info(
         {
@@ -520,6 +557,7 @@ export function referenceFor(link: SyncLink): Promise<Span[] | null> {
             ) ??
             (why.join('; ') || 'unreadable container'),
           referenceLines: reference?.length ?? 0,
+          chapters: chaptersMs.length || undefined,
           ms: Date.now() - started,
         },
         'read the file’s subtitle timings'
@@ -573,7 +611,8 @@ export async function speechFor(
       const read = await readSpeech(
         selfRouted(link.fileUrl),
         SPEECH_TIMEOUT_MS,
-        wordSyncEnabled() && audioSyncMode() === 'measure'
+        wordSyncEnabled() && audioSyncMode() === 'measure',
+        link.originalLanguage
       );
       speech = read?.stretches ?? null;
       if (speech && read?.samples && wordSyncEnabled())
@@ -587,6 +626,7 @@ export async function speechFor(
                 s.speech.reduce((sum, x) => sum + x.endMs - x.startMs, 0) / 1000
               )}s speech`
           ),
+          audio: read?.audio,
           words: speech?.map((s) => s.words?.length ?? 0),
           wordsMs: read?.wordsMs,
           wordsError: read?.wordsError,
@@ -653,7 +693,8 @@ function wordsFor(
         const read = await readSpeech(
           selfRouted(link.fileUrl),
           SPEECH_TIMEOUT_MS,
-          true
+          true,
+          link.originalLanguage
         );
         heard = read?.stretches.some((s) => s.words) ? read.stretches : null;
       }
@@ -778,6 +819,70 @@ export interface SubtitleAnswer {
   synced: boolean;
   /** An addon's stand-in for a failed download, not a subtitle. */
   failure?: 'permanent' | 'temporary';
+  /** Another English subtitle of the file, sent because the one asked for doesn't fit it. */
+  substitute?: boolean;
+}
+
+/** English subtitles of the file looked at for one to send instead. */
+const MAX_SUBSTITUTE_TRIES = 6;
+
+/**
+ * Another English subtitle of `link`'s file already found to fit it, retimed
+ * or in time, to send in place of an English one that fits nothing: the
+ * viewer asked for English, and an English subtitle in time beats one that
+ * isn't. Only subtitles judged before (their listing checks them), so it costs
+ * no more than a few lookups.
+ */
+async function substituteEnglish(
+  link: SyncLink
+): Promise<SubtitleAnswer | null> {
+  const listed =
+    (await listedSubtitles()
+      .get(link.fileKey)
+      .catch(() => undefined)) ?? [];
+  const self = listed.find((l) => l.url === link.subtitleUrl);
+  if (!self?.english) return null;
+  const others = listed
+    .filter((l) => l.english && l.url !== link.subtitleUrl)
+    .slice(0, MAX_SUBSTITUTE_TRIES);
+  for (const other of others) {
+    const token = hash(`${other.url}|${link.fileKey}`);
+    const outcome = await outcomes()
+      .get(token)
+      .catch(() => undefined);
+    if (outcome !== 'retimed' && outcome !== 'in-time') continue;
+    try {
+      const kept = outcome === 'retimed' ? await synced().get(token) : null;
+      const answer = kept
+        ? {
+            body: Buffer.from(kept.body, 'latin1'),
+            contentType: kept.contentType,
+          }
+        : await fetchSubtitle(other.url);
+      if (subtitleFailureOf(answer.body.toString('latin1'))) continue;
+      logger.info(
+        {
+          fileKey: link.fileKey.slice(0, 12),
+          asked: subtitleLogId(link.subtitleUrl),
+          sent: subtitleLogId(other.url),
+          outcome,
+        },
+        'sent another English subtitle that fits the file in place of one that doesn’t'
+      );
+      return { ...answer, synced: true, substitute: true };
+    } catch {
+      /* the next one */
+    }
+  }
+  logger.info(
+    {
+      fileKey: link.fileKey.slice(0, 12),
+      asked: subtitleLogId(link.subtitleUrl),
+      looked: others.length,
+    },
+    'no other English subtitle known to fit: sent the one asked for as it is'
+  );
+  return null;
 }
 
 async function fetchSubtitle(url: string) {
@@ -835,7 +940,13 @@ export async function syncedSubtitle(
     await outcomes()
       .set(token, outcome, keep(outcomeTtl(outcome)))
       .catch(() => undefined);
-    if (body === null) return { ...original, synced: false };
+    if (body === null) {
+      if (outcome === 'unmatched') {
+        const instead = await substituteEnglish(link);
+        if (instead) return instead;
+      }
+      return { ...original, synced: false };
+    }
     await synced().set(
       token,
       { body, contentType: original.contentType },
@@ -975,7 +1086,7 @@ async function englishFor(
         fileEndOf(heard)
       ).plan;
       if (!plan) continue;
-      const spans = movedBy(timed.spans, plan);
+      const spans = movedBy(timed.dialogue, plan);
       await englishTimings()
         .set(link.fileKey, spans, REFERENCE_TTL_S)
         .catch(() => undefined);
@@ -992,6 +1103,42 @@ async function englishFor(
   return null;
 }
 
+/** How `link`'s subtitle was listed: English, another language, or not listed. */
+async function listedAs(
+  link: SyncLink
+): Promise<'english' | 'other' | undefined> {
+  const listed = await listedSubtitles()
+    .get(link.fileKey)
+    .catch(() => undefined);
+  const entry = listed?.find((l) => l.url === link.subtitleUrl);
+  return entry ? (entry.english ? 'english' : 'other') : undefined;
+}
+
+/**
+ * An English subtitle's lines as timed to its file, kept for the file's other
+ * languages to be timed against: every subtitle of the file ends up in time
+ * with the synced English one.
+ */
+async function keepEnglish(
+  link: SyncLink,
+  timed: TimedBody,
+  plan: RetimePlan | null,
+  by: string
+): Promise<void> {
+  if (!plan || (await listedAs(link)) !== 'english') return;
+  await englishTimings()
+    .set(link.fileKey, movedBy(timed.dialogue, plan), REFERENCE_TTL_S)
+    .catch(() => undefined);
+  logger.info(
+    {
+      fileKey: link.fileKey.slice(0, 12),
+      track: subtitleLogId(link.subtitleUrl),
+      by,
+    },
+    'kept a synced English subtitle’s timings for the file’s other languages'
+  );
+}
+
 /** `text` against the file `link` names: the retimed text, if any, and how it came out. */
 export async function judgeToFile(
   text: string,
@@ -1003,6 +1150,10 @@ export async function judgeToFile(
   if (lines < MIN_LINES) return { body: null, outcome: 'notice', lines };
   const reference = await referenceFor(link);
   const mode = audioSyncMode();
+  const notDialogue = timed.dialogue.filter(
+    (d, i) => d.endMs === d.startMs && timed.spans[i].endMs > d.startMs
+  ).length;
+  const listed = await listedAs(link);
   if (!reference) {
     const none = {
       body: null,
@@ -1014,18 +1165,47 @@ export async function judgeToFile(
     if (mode === 'measure') {
       if (!alreadyMeasured(link))
         void wordCues(text, link)
-          .then((cues) => measureSpeech(link, timed.spans, undefined, cues))
+          .then((cues) => measureSpeech(link, timed.dialogue, undefined, cues))
           .catch(() => null);
       return none;
     }
     // Speech timing first; words (transcribed now) only where it can't decide.
     const speech = await speechFor(link);
     if (!speech) return none;
-    const match = planFromSpeech(speech, timed.spans);
+    const match = planFromSpeech(speech, timed.dialogue);
     let plan = match.plan;
     let by: 'speech' | 'words' | 'english subtitle' | 'nothing' = plan
       ? 'speech'
       : 'nothing';
+    // Another language than English: timed to the synced English subtitle,
+    // whose timing speech and words both checked, before speech alone.
+    let englishLines: number | undefined;
+    if (listed === 'other') {
+      const english = await englishFor(link, null).then(
+        async (kept) => kept ?? englishFor(link, await wordsFor(link, speech))
+      );
+      englishLines = english?.length;
+      const byEnglish = english ? planRetime(english, timed.dialogue) : null;
+      logger.info(
+        {
+          fileKey: link.fileKey.slice(0, 12),
+          track: subtitleLogId(link.subtitleUrl),
+          englishLines: englishLines ?? 0,
+          speech: plan ? Math.round(plan.parts[0].delayMs) : null,
+          english: byEnglish ? Math.round(byEnglish.parts[0].delayMs) : null,
+          parts: byEnglish?.parts.length,
+        },
+        byEnglish
+          ? 'timed another language to the synced English subtitle'
+          : english
+            ? 'another language doesn’t match the synced English subtitle: speech decides'
+            : 'no synced English subtitle for another language yet: speech decides'
+      );
+      if (byEnglish) {
+        plan = byEnglish;
+        by = 'english subtitle';
+      }
+    }
     const listedEnglish = async () =>
       (
         await listedSubtitles()
@@ -1042,14 +1222,14 @@ export async function judgeToFile(
       // Kept as English timings only for a subtitle listed as English.
       if (found && (await listedEnglish()))
         await englishTimings()
-          .set(link.fileKey, movedBy(timed.spans, found), REFERENCE_TTL_S)
+          .set(link.fileKey, movedBy(timed.dialogue, found), REFERENCE_TTL_S)
           .catch(() => undefined);
       return found;
     };
     // A speech plan that only just passed is checked against the words; an
     // unchecked one leaves the subtitle as it is.
     let doubt: Doubt | undefined;
-    if (plan && speechDoubtful(match)) {
+    if (by === 'speech' && plan && speechDoubtful(match)) {
       const english = await listedEnglish();
       const words = english
         ? await byWords(await wordsFor(link, speech))
@@ -1068,7 +1248,7 @@ export async function judgeToFile(
       // subtitle of the same file that its words did time.
       if (!plan) {
         const english = await englishFor(link, heard);
-        plan = english ? planRetime(english, timed.spans) : null;
+        plan = english ? planRetime(english, timed.dialogue) : null;
         if (plan) by = 'english subtitle';
       }
     }
@@ -1114,11 +1294,19 @@ export async function judgeToFile(
         partsOff,
         provisional: provisional || undefined,
         speechAgreeing: match.agreeing,
+        stretchDelays: match.stretches.map((d) =>
+          d === null ? null : Math.round(d)
+        ),
+        wordsDropped: match.dropped || undefined,
+        notDialogue: notDialogue || undefined,
+        listed,
         ratio: plan && Math.round(plan.ratio * 1e5) / 1e5,
         delayMs: plan && Math.round(plan.parts[0].delayMs),
+        parts: plan && plan.parts.length > 1 ? plan.parts.length : undefined,
       },
       'timed a subtitle by the file’s audio'
     );
+    if (!provisional) await keepEnglish(link, timed, plan, by);
     if (!plan)
       return {
         body: null,
@@ -1130,11 +1318,48 @@ export async function judgeToFile(
     return { ...planned(timed, plan, link, 'speech'), provisional };
   }
   const why: PlanNote[] = [];
-  const plan = planRetime(reference, timed.spans, why);
+  const cutsMs =
+    (await chapterMarks()
+      .get(link.fileKey)
+      .catch(() => undefined)) ?? [];
+  let plan = planRetime(reference, timed.dialogue, why, cutsMs);
+  let by: 'file subtitle' | 'english subtitle' | 'nothing' = plan
+    ? 'file subtitle'
+    : 'nothing';
+  if (!plan && listed === 'other') {
+    const english = await englishFor(link, null);
+    const byEnglish = english ? planRetime(english, timed.dialogue) : null;
+    if (byEnglish) {
+      plan = byEnglish;
+      by = 'english subtitle';
+    }
+  }
+  const tried = why.at(-1);
+  logger.info(
+    {
+      fileKey: link.fileKey.slice(0, 12),
+      track: subtitleLogId(link.subtitleUrl),
+      by,
+      listed,
+      lines,
+      notDialogue: notDialogue || undefined,
+      chapters: cutsMs.length || undefined,
+      cutFinder: tried?.split?.length ? tried.split : undefined,
+      changes: tried?.changes,
+      clearParts: tried?.clearParts,
+      outcome: plan ? undefined : why.map((w) => w.outcome),
+      ratio: plan && Math.round(plan.ratio * 1e5) / 1e5,
+      delays: plan?.parts.map((p) => Math.round(p.delayMs)),
+      fit: plan?.fit ?? tried?.fit,
+      chance: plan?.chance ?? tried?.chance,
+    },
+    'timed a subtitle by the file’s own subtitle'
+  );
+  await keepEnglish(link, timed, plan, by);
   // Only to measure: a file with its own track never needs its speech.
   if (mode === 'measure' && !alreadyMeasured(link))
     void wordCues(text, link)
-      .then((cues) => measureSpeech(link, timed.spans, plan, cues))
+      .then((cues) => measureSpeech(link, timed.dialogue, plan, cues))
       .catch(() => null);
   if (!plan) {
     logger.debug(

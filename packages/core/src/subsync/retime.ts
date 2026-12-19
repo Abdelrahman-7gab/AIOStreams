@@ -41,13 +41,64 @@ export interface TimedBody {
   /** Indexes into `lines` that hold a line's times, one per subtitle line. */
   at: number[];
   spans: Span[];
+  /**
+   * `spans` as matching should see them: a line that says no one speaks
+   * (`[door slams]`, `♪`, a credit) shows for no time, so it lines up with
+   * nothing and simply takes its neighbours' delay. One per line, like `spans`.
+   */
+  dialogue: Span[];
 }
+
+/*
+ * Which lines are not dialogue, after ffsubsync's `_is_metadata`
+ * (speech_transformers.py, MIT, github.com/smacke/ffsubsync): a line wholly
+ * in brackets, made only of music notes, or empty once its markup is gone;
+ * and at the very start or end, a credit (naming "English", or "x - y").
+ */
+const PAIRED: Record<string, string> = {
+  '(': ')',
+  '{': '}',
+  '[': ']',
+  '（': '）',
+  '【': '】',
+  '「': '」',
+};
+const MARKUP = /<[^>]+>|\{\\[^}]*\}/g;
+const NOTES = /^[\s♪♫♬♩🎵🎶]*$/u;
+
+export function isNonDialogue(text: string, atEdge: boolean): boolean {
+  const content = text
+    .replace(MARKUP, '')
+    .replace(/\\[Nnh]/g, ' ')
+    .trim();
+  if (!content) return true;
+  const close = PAIRED[content[0]];
+  if (close && content.endsWith(close)) return true;
+  if (NOTES.test(content)) return true;
+  if (atEdge && (/english/i.test(content) || content.includes(' - ')))
+    return true;
+  return false;
+}
+
+/** A cue's text: the rows after its times, up to a blank row or the next cue. */
+function cueText(lines: string[], row: number): string {
+  const text: string[] = [];
+  for (let i = row + 1; i < lines.length; i++) {
+    if (!lines[i].trim() || CUE_TIMES.test(lines[i])) break;
+    text.push(lines[i]);
+  }
+  return text.join('\n');
+}
+
+/** An ASS line's text: what follows its Style, Name, margins and Effect. */
+const assText = (rest: string) => rest.split(',').slice(7).join(',');
 
 /** The subtitle's lines and when they show; null for a format without readable times. */
 export function readTimes(body: string): TimedBody | null {
   const lines = body.replace(/^﻿/, '').split(/\r?\n/);
   const at: number[] = [];
   const spans: Span[] = [];
+  const texts: string[] = [];
   let format: Format | null = null;
   for (let i = 0; i < lines.length; i++) {
     const cue = CUE_TIMES.exec(lines[i]);
@@ -55,6 +106,7 @@ export function readTimes(body: string): TimedBody | null {
       format = 'cue';
       at.push(i);
       spans.push({ startMs: parseTime(cue[2]), endMs: parseTime(cue[4]) });
+      texts.push(cueText(lines, i));
       continue;
     }
     const dialogue = ASS_DIALOGUE.exec(lines[i]);
@@ -65,9 +117,17 @@ export function readTimes(body: string): TimedBody | null {
         startMs: parseTime(dialogue[2]),
         endMs: parseTime(dialogue[3]),
       });
+      texts.push(assText(dialogue[4]));
     }
   }
-  return format && spans.length ? { lines, format, at, spans } : null;
+  if (!format || !spans.length) return null;
+  const last = spans.length - 1;
+  const dialogue = spans.map((span, i) =>
+    isNonDialogue(texts[i], i === 0 || i === last)
+      ? { startMs: span.startMs, endMs: span.startMs }
+      : span
+  );
+  return { lines, format, at, spans, dialogue };
 }
 
 /** `timed`'s body with every line moved as `plan` says; everything else is kept as it was. */

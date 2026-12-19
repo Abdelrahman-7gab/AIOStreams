@@ -371,7 +371,10 @@ async function playbackInfo(req: Request, res: Response) {
       subtitleSyncEnabled() &&
       (record.filename || record.size)
     ) {
-      const file = fileOf(record);
+      const file = {
+        ...fileOf(record),
+        originalLanguage: memo.titleMetadata?.originalLanguage,
+      };
       void prepareFile(file, {
         subtitleComing: wantsAddedSubtitle(
           record,

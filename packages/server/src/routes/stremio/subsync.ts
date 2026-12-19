@@ -49,6 +49,7 @@ async function linkForPlayed(
   const made = await createSyncLink(link.subtitleUrl, {
     url: played.url,
     filename: played.filename,
+    originalLanguage: link.originalLanguage,
   });
   logger.info(
     { clicked: clicked.filename, played: played.filename },
@@ -83,7 +84,10 @@ router.get(
           'addon stand-in: broken or removed'
         );
       res.setHeader('Content-Type', answer.contentType);
-      res.setHeader('X-Subtitle-Synced', answer.synced ? 'yes' : 'no');
+      res.setHeader(
+        'X-Subtitle-Synced',
+        answer.substitute ? 'substitute' : answer.synced ? 'yes' : 'no'
+      );
       // A file still loading, or timings not there yet: the same address can be
       // timed to another file later, so a player keeps no copy. Otherwise briefly.
       res.setHeader(

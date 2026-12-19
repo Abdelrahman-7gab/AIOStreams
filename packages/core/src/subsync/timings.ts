@@ -27,11 +27,14 @@ export interface TrackTimings {
 export async function readFileTimings(
   fileUrl: string,
   timeoutMs: number,
-  why?: string[]
+  why?: string[],
+  /** Filled with where a Matroska file's chapters start, when it has them. */
+  chaptersMs?: number[]
 ): Promise<TrackTimings[] | null> {
   const reader = rangeReader(fileUrl, timeoutMs);
   const start = await readAll(reader, 0, HEAD_BYTES);
   const mkv = await openMatroska(reader, start, why);
+  if (mkv) chaptersMs?.push(...mkv.chaptersMs);
   if (mkv)
     return mkv.subtitles.map((track) => ({
       number: track.number,

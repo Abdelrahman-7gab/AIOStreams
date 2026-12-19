@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { appConfig } from '../utils/index.js';
+import { iso6392ToIso6391 } from '../utils/languages.js';
 import { withLoopbackUrl } from '../media-info/loopback.js';
 import { httpReader } from '../media-info/readers.js';
 import {
@@ -80,6 +81,8 @@ export interface SpeechRead {
   samples?: Float32Array[];
   wordsMs?: number;
   wordsError?: string;
+  /** Which audio track was heard and why, for logs. */
+  audio?: string;
 }
 
 const MODEL = fileURLToPath(
@@ -247,38 +250,155 @@ function safeUrl(url: string): boolean {
   return /^(https?|file):[/][/]/i.test(url);
 }
 
-function durationOf(url: string, ffprobe: string): Promise<number | null> {
+/** One of a file's audio tracks, as ffprobe describes it. */
+export interface AudioTrack {
+  /** The stream's index in the file, as `-map 0:<index>` names it. */
+  index: number;
+  language?: string;
+  title?: string;
+  isDefault: boolean;
+  /** Flagged as the title's original language. */
+  original: boolean;
+  /** Flagged as a dub. */
+  dub: boolean;
+  /** Commentary or audio description: no one in the film says these words. */
+  extra: boolean;
+}
+
+/** ISO 639-2/B codes whose 639-2/T twin is the one the tables know. */
+const BIBLIOGRAPHIC: Record<string, string> = {
+  ger: 'de', fre: 'fr', chi: 'zh', dut: 'nl', cze: 'cs', rum: 'ro',
+  gre: 'el', per: 'fa', alb: 'sq', arm: 'hy', baq: 'eu', bur: 'my',
+  geo: 'ka', ice: 'is', mac: 'mk', mao: 'mi', may: 'ms', slo: 'sk',
+  tib: 'bo', wel: 'cy',
+}; // prettier-ignore
+
+/** A language tag (`en`, `eng`, `pt-BR`) as its two-letter code; undefined when unknown. */
+export function languageCode(tag: string | undefined): string | undefined {
+  const base = tag?.trim().toLowerCase().split(/[-_]/)[0];
+  if (!base || base === 'und' || base === 'mul' || base === 'zxx')
+    return undefined;
+  if (base.length === 2) return base;
+  if (base.length !== 3) return undefined;
+  return BIBLIOGRAPHIC[base] ?? iso6392ToIso6391(base);
+}
+
+const EXTRA_TITLE = /comment|descri|narrat|\bAD\b/i;
+const DUB_TITLE = /\bdub/i;
+
+/**
+ * The track whose speech the subtitles were written to: the original
+ * performance, not a dub, a commentary or an audio description. A track
+ * flagged original wins; then one in the title's original language
+ * (`originalLanguage`, when known); then, past dubs, the default track, else
+ * the first, as ffmpeg's own pick would be.
+ */
+export function pickAudioTrack(
+  tracks: AudioTrack[],
+  originalLanguage?: string
+): { track: AudioTrack; why: string } | undefined {
+  if (!tracks.length) return undefined;
+  const isExtra = (t: AudioTrack) =>
+    t.extra || (!!t.title && EXTRA_TITLE.test(t.title));
+  const isDub = (t: AudioTrack) =>
+    t.dub || (!!t.title && DUB_TITLE.test(t.title));
+  const plain = tracks.filter((t) => !isExtra(t));
+  const usable = plain.length ? plain : tracks;
+  const flagged = usable.find((t) => t.original);
+  if (flagged) return { track: flagged, why: 'flagged original' };
+  const wanted = languageCode(originalLanguage);
+  if (wanted) {
+    const same = usable.filter((t) => languageCode(t.language) === wanted);
+    const pick = same.find((t) => !isDub(t)) ?? same[0];
+    if (pick) return { track: pick, why: 'original language' };
+  }
+  const undubbed = usable.filter((t) => !isDub(t));
+  const from = undubbed.length ? undubbed : usable;
+  const byDefault = from.find((t) => t.isDefault);
+  if (byDefault) return { track: byDefault, why: 'default' };
+  return { track: from[0], why: 'first' };
+}
+
+/** A file's length in seconds and its audio tracks; null when it can't be probed. */
+async function probeAudio(
+  url: string,
+  ffprobe: string
+): Promise<{ seconds: number; tracks: AudioTrack[] } | null> {
+  if (!safeUrl(url)) return null;
   return new Promise((resolve) => {
-    if (!safeUrl(url)) return resolve(null);
     execFile(
       ffprobe,
       [
-        '-v',
-        'error',
+        ...['-v', 'error', '-select_streams', 'a'],
         '-show_entries',
-        'format=duration',
-        '-of',
-        'default=nw=1:nk=1',
-        url,
+        'format=duration:stream=index:stream_tags=language,title:stream_disposition=default,original,dub,comment,visual_impaired',
+        ...['-of', 'json', url],
       ],
-      { timeout: FFMPEG_TIMEOUT_MS },
+      { timeout: FFMPEG_TIMEOUT_MS, maxBuffer: 1 << 20 },
       (error, stdout) => {
-        const s = Number(String(stdout).trim());
-        resolve(!error && s > 0 ? s : null);
+        if (error) return resolve(null);
+        try {
+          const info = JSON.parse(String(stdout)) as {
+            format?: { duration?: string };
+            streams?: {
+              index: number;
+              tags?: Record<string, string>;
+              disposition?: Record<string, number>;
+            }[];
+          };
+          const seconds = Number(info.format?.duration);
+          if (!(seconds > 0)) return resolve(null);
+          const tag = (s: { tags?: Record<string, string> }, key: string) =>
+            Object.entries(s.tags ?? {}).find(
+              ([k]) => k.toLowerCase() === key
+            )?.[1];
+          const tracks = (info.streams ?? []).map((s) => {
+            const d = s.disposition ?? {};
+            return {
+              index: s.index,
+              language: tag(s, 'language'),
+              title: tag(s, 'title'),
+              isDefault: d.default === 1,
+              original: d.original === 1,
+              dub: d.dub === 1,
+              extra: d.comment === 1 || d.visual_impaired === 1,
+            };
+          });
+          resolve({ seconds, tracks });
+        } catch {
+          resolve(null);
+        }
       }
     );
   });
 }
 
+/** `-map`'s argument for `track`, the first audio track when there is none. */
+const mapOf = (track: AudioTrack | undefined) =>
+  track ? `0:${track.index}` : '0:a:0';
+
+/** For logs: which track was heard, and why it was chosen. */
+const describe = (
+  pick: { track: AudioTrack; why: string } | undefined,
+  count: number
+) =>
+  pick
+    ? `${pick.track.language ?? '?'} (${pick.why}, ${count} track${count === 1 ? '' : 's'})`
+    : undefined;
+
 /** A stretch of audio as 16 kHz mono samples. */
-async function stretchAudio(url: string, fromS: number): Promise<Float32Array> {
+async function stretchAudio(
+  url: string,
+  fromS: number,
+  map = '0:a:0'
+): Promise<Float32Array> {
   if (!safeUrl(url)) throw new Error('Not an http(s) or file url');
   const pcm = await run(
     ffmpegPath(),
     [
       ...['-nostdin', '-hide_banner', '-loglevel', 'error'],
       ...['-ss', fromS.toFixed(3), '-t', String(STRETCH_S), '-i', url],
-      ...['-map', '0:a:0', '-vn', '-sn', '-dn'],
+      ...['-map', map, '-vn', '-sn', '-dn'],
       ...['-ac', '1', '-ar', String(RATE), '-f', 's16le', 'pipe:1'],
     ],
     FFMPEG_TIMEOUT_MS
@@ -322,7 +442,8 @@ const SPEECH_READ_CAP = 600 * 1024 * 1024;
 export async function readSpeech(
   url: string,
   timeoutMs: number,
-  words = wordSyncEnabled()
+  words = wordSyncEnabled(),
+  originalLanguage?: string
 ): Promise<SpeechRead | null> {
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), timeoutMs);
@@ -331,7 +452,7 @@ export async function readSpeech(
     const file = await httpReader(url, abort.signal, {}, SPEECH_READ_CAP);
     const ffprobe = appConfig.mediaInfo.ffprobePath;
     return await withLoopbackUrl(file, (local) =>
-      speechAt(local, ffprobe, words)
+      speechAt(local, ffprobe, words, originalLanguage)
     );
   } finally {
     clearTimeout(timer);
@@ -343,17 +464,21 @@ export async function readSpeech(
 export async function speechAt(
   url: string,
   ffprobe: string,
-  words = wordSyncEnabled()
+  words = wordSyncEnabled(),
+  originalLanguage?: string
 ): Promise<SpeechRead | null> {
-  const seconds = await durationOf(url, ffprobe);
-  if (!seconds || seconds < STRETCH_S * AT.length) return null;
+  const probed = await probeAudio(url, ffprobe);
+  const seconds = probed?.seconds;
+  if (!probed || !seconds || seconds < STRETCH_S * AT.length) return null;
+  const pick = pickAudioTrack(probed.tracks, originalLanguage);
+  const audioTrack = describe(pick, probed.tracks.length);
   const starts = AT.map((share) =>
     Math.max(0, Math.min(seconds - STRETCH_S, seconds * share))
   );
   // Each stretch is transcribed as soon as it arrives, while the others download.
   const started = Date.now();
   const reads = starts.map(async (s) => {
-    const samples = await stretchAudio(url, s);
+    const samples = await stretchAudio(url, s, mapOf(pick?.track));
     const heard = words
       ? transcribe([samples], [s * 1000]).then(([w]) => w)
       : undefined;
@@ -368,15 +493,21 @@ export async function speechAt(
     endMs: s * 1000 + (audio[i].samples.length / RATE) * 1000,
     speech: stretchSpeech(chances[i], s * 1000),
   }));
-  if (!words) return { stretches, samples: audio.map((a) => a.samples) };
+  if (!words)
+    return {
+      stretches,
+      samples: audio.map((a) => a.samples),
+      audio: audioTrack,
+    };
   try {
     const heard = await Promise.all(audio.map((a) => a.heard!));
     heard.forEach((w, i) => (stretches[i].words = w));
-    return { stretches, wordsMs: Date.now() - started };
+    return { stretches, wordsMs: Date.now() - started, audio: audioTrack };
   } catch (error) {
     return {
       stretches,
       wordsError: error instanceof Error ? error.message : String(error),
+      audio: audioTrack,
     };
   }
 }
@@ -388,15 +519,21 @@ export async function speechAt(
 export async function readStretches(
   url: string,
   startsMs: number[],
-  timeoutMs: number
+  timeoutMs: number,
+  originalLanguage?: string
 ): Promise<SpeechStretch[]> {
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), timeoutMs);
   try {
     const file = await httpReader(url, abort.signal, {}, SPEECH_READ_CAP);
     return await withLoopbackUrl(file, async (local) => {
+      // The same track the first read heard.
+      const probed = await probeAudio(local, appConfig.mediaInfo.ffprobePath);
+      const map = mapOf(
+        pickAudioTrack(probed?.tracks ?? [], originalLanguage)?.track
+      );
       const audio = await Promise.all(
-        startsMs.map((ms) => stretchAudio(local, ms / 1000))
+        startsMs.map((ms) => stretchAudio(local, ms / 1000, map))
       );
       const [chances, words] = await Promise.all([
         speechChances(audio),
@@ -432,6 +569,8 @@ export interface SpeechMatch {
   agreeing: number;
   /** How many had to agree for a plan: one more for a frame-rate change. */
   needed: number;
+  /** Speech spans left out for having no words heard in them. */
+  dropped?: number;
 }
 
 /** Past this a speech shift needs its words to back it. */
@@ -486,16 +625,50 @@ export function planFromSpeech(
   stretches: SpeechStretch[],
   target: Span[]
 ): SpeechMatch {
+  const { kept, dropped } = gateByWords(stretches);
   // The same frame rate first; another only when that finds nothing.
-  const plain = matchSpeech(stretches, target, [1], MIN_AGREE);
-  if (plain.plan) return plain;
-  const rescaled = matchSpeech(
-    stretches,
-    target,
-    undefined,
-    MIN_AGREE_RESCALED
-  );
-  return rescaled.plan ? rescaled : plain;
+  const plain = matchSpeech(kept, target, [1], MIN_AGREE);
+  if (plain.plan) return { ...plain, dropped };
+  const rescaled = matchSpeech(kept, target, undefined, MIN_AGREE_RESCALED);
+  return { ...(rescaled.plan ? rescaled : plain), dropped };
+}
+
+/** A stretch needs this many words heard before its silent-of-words speech is doubted. */
+const MIN_GATE_WORDS = 8;
+/** Speech this long with no word heard in it is music, singing or a crowd. */
+const WORDLESS_MS = 1500;
+/** A word this close to a span's edges still counts as in it. */
+const WORD_SLACK_MS = 300;
+
+/**
+ * Speech the detector heard but the transcriber found no words in, left out
+ * (lapse's gate, in place of ffsubsync's second detector): the speech
+ * detector hears voices, music and crowds alike, and two such stretches can
+ * outvote the rest. Only in stretches where words were heard at all, so a
+ * language the transcriber doesn't know loses nothing, and only long spans,
+ * as short words are easily missed.
+ */
+export function gateByWords(stretches: SpeechStretch[]): {
+  kept: SpeechStretch[];
+  dropped: number;
+} {
+  let dropped = 0;
+  const kept = stretches.map((s) => {
+    const words = s.words;
+    if (!words || words.length < MIN_GATE_WORDS) return s;
+    const speech = s.speech.filter((span) => {
+      if (span.endMs - span.startMs < WORDLESS_MS) return true;
+      const heard = words.some(
+        (w) =>
+          w.atMs >= span.startMs - WORD_SLACK_MS &&
+          w.atMs <= span.endMs + WORD_SLACK_MS
+      );
+      if (!heard) dropped++;
+      return heard;
+    });
+    return speech.length === s.speech.length ? s : { ...s, speech };
+  });
+  return { kept, dropped };
 }
 
 function matchSpeech(

@@ -1,4 +1,5 @@
 import { alignSubtitles, type Alignment, type Span } from './align.js';
+import { runDelays, splitDelays } from './split.js';
 
 /** How far off a whole subtitle may be. */
 const WHOLE_LIMIT_MS = 600_000;
@@ -36,6 +37,16 @@ const MIN_GAIN = 0.5;
 const CHANCE_OFFSETS_MS = [-67_000, -41_000, -23_000, 23_000, 41_000, 67_000];
 /** Steps in one direction this many times read as a drift, not as cuts. */
 const MIN_DRIFT_PARTS = 3;
+/** A delay the cut finder gives this many lines in a row is tried as one of the parts' delays. */
+const MIN_SPLIT_LINES = 8;
+/**
+ * A change of delay near one of the file's chapter marks costs this share of
+ * `CHANGE_COST`: releases are cut and padded between scenes, and chapters mark
+ * scenes (lapse uses them the same way).
+ */
+const CUT_DISCOUNT = 0.5;
+/** How far from a chapter mark a change still counts as at it. */
+const CUT_SLACK_MS = 3000;
 
 export interface RetimePart {
   /** The first line, by position in the subtitle, the delay applies from. */
@@ -111,7 +122,9 @@ function distinct(delays: number[]): number[] {
 export function planRetime(
   reference: Span[],
   target: Span[],
-  why: PlanNote[] = []
+  why: PlanNote[] = [],
+  /** Where the file's chapters start, in file time: likely places for a cut. */
+  cutsMs: number[] = []
 ): RetimePlan | null {
   const whole = alignSubtitles(reference, target, WHOLE_LIMIT_MS);
   if (!whole) {
@@ -127,7 +140,7 @@ export function planRetime(
   }
   let best: ScoredPlan | null = null;
   for (const at of tries) {
-    const plan = planAt(reference, target, at, why);
+    const plan = planAt(reference, target, at, why, cutsMs);
     if (plan && (!best || plan.score > best.score)) best = plan;
   }
   if (!best) return null;
@@ -136,7 +149,7 @@ export function planRetime(
   if (best.parts.length >= MIN_DRIFT_PARTS) {
     const drift = driftOf(target, best);
     if (drift) {
-      const plan = planAt(reference, target, drift, why);
+      const plan = planAt(reference, target, drift, why, cutsMs);
       if (plan && plan.score >= best.score) best = plan;
     }
   }
@@ -187,6 +200,10 @@ export interface PlanNote {
   delayMs?: number;
   confident?: boolean;
   clearParts?: string;
+  /** The delays the cut finder found runs of lines at. */
+  split?: number[];
+  /** Changes of delay made, and how many of them at a chapter mark. */
+  changes?: string;
   fit?: number;
   chance?: number;
   outcome: string;
@@ -197,7 +214,8 @@ function planAt(
   reference: Span[],
   target: Span[],
   whole: Alignment,
-  why: PlanNote[]
+  why: PlanNote[],
+  cutsMs: number[] = []
 ): ScoredPlan | null {
   const { ratio } = whole;
   const note: PlanNote = {
@@ -250,9 +268,20 @@ function planAt(
     note.outcome = 'unsure as a whole and too few parts clear';
     return null;
   }
+  const spans = timeline(reference);
+  // Delays the cut finder holds over runs of lines: cuts the 40-line parts
+  // straddle or miss are tried too. The checks below still decide.
+  const split = runDelays(
+    splitDelays(spans, lines, {
+      centerMs: whole.delayMs,
+      limitMs: PART_LIMIT_MS,
+    }),
+    MIN_SPLIT_LINES
+  );
+  note.split = split;
+  found.push(...split);
   const delays = distinct(found);
 
-  const spans = timeline(reference);
   const fits = lines.map((line) =>
     delays.map((d) =>
       covered({ startMs: line.startMs + d, endMs: line.endMs + d }, spans)
@@ -265,6 +294,18 @@ function planAt(
   const score = new Float64Array(k);
   const from: Int16Array[] = [];
   for (let j = 0; j < k; j++) score[j] = fits[0]?.[j] ?? 0;
+  // A change from line i-1 at `before` to line i at `after` is at a chapter
+  // mark when one falls between where the two lines land in the file.
+  const atCut = (i: number, before: number, after: number) =>
+    cutsMs.some(
+      (c) =>
+        c >= lines[i - 1].startMs + before - CUT_SLACK_MS &&
+        c <= lines[i].startMs + after + CUT_SLACK_MS
+    );
+  const costOf = (i: number, before: number, after: number) =>
+    cutsMs.length && atCut(i, before, after)
+      ? CHANGE_COST * CUT_DISCOUNT
+      : CHANGE_COST;
   for (let i = 1; i < n; i++) {
     let best = 0;
     for (let j = 1; j < k; j++) if (score[j] > score[best]) best = j;
@@ -272,7 +313,7 @@ function planAt(
     const next = new Float64Array(k);
     for (let j = 0; j < k; j++) {
       const stay = score[j];
-      const change = score[best] - CHANGE_COST;
+      const change = score[best] - costOf(i, delays[best], delays[j]);
       back[j] = stay >= change ? j : best;
       next[j] = Math.max(stay, change) + fits[i][j];
     }
@@ -332,6 +373,16 @@ function planAt(
     else runs[runs.length - 1][1] = i + 1;
   if (runs.length > 1 && !runs.every(([a, b]) => passes(judge(a, b))))
     choice.fill(wholeAt);
+  let atMarks = 0;
+  let made = 0;
+  for (let i = 1; i < n; i++)
+    if (choice[i] !== choice[i - 1]) {
+      made++;
+      if (atCut(i, delays[choice[i - 1]], delays[choice[i]])) atMarks++;
+    }
+  note.changes = cutsMs.length
+    ? `${made} (${atMarks} at chapters)`
+    : String(made);
   const overall = judge(0, n);
   note.fit = Math.round(overall.fit * 100) / 100;
   note.chance = Math.round(overall.chance * 100) / 100;
