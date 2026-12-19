@@ -1219,21 +1219,13 @@ export async function judgeToFile(
     (d, i) => d.endMs === d.startMs && timed.spans[i].endMs > d.startMs
   ).length;
   const listed = await listedAs(link);
-  if (!reference) {
-    const none = {
-      body: null,
-      outcome: 'unchecked' as const,
-      lines,
-      reference: 'none' as const,
-    };
-    if (mode === 'off') return none;
-    if (mode === 'measure') {
-      if (!alreadyMeasured(link))
-        void wordCues(text, link)
-          .then((cues) => measureSpeech(link, timed.dialogue, undefined, cues))
-          .catch(() => null);
-      return none;
-    }
+  const none = {
+    body: null,
+    outcome: 'unchecked' as const,
+    lines,
+    reference: 'none' as const,
+  };
+  const bySpeech = async (): Promise<SubtitleJudgement> => {
     // Speech timing first; words (transcribed now) only where it can't decide.
     const speech = await speechFor(link);
     if (!speech) return none;
@@ -1379,6 +1371,17 @@ export async function judgeToFile(
         provisional,
       };
     return { ...planned(timed, plan, link, 'speech'), provisional };
+  };
+  if (!reference) {
+    if (mode === 'off') return none;
+    if (mode === 'measure') {
+      if (!alreadyMeasured(link))
+        void wordCues(text, link)
+          .then((cues) => measureSpeech(link, timed.dialogue, undefined, cues))
+          .catch(() => null);
+      return none;
+    }
+    return bySpeech();
   }
   const why: PlanNote[] = [];
   const cutsMs =
@@ -1424,6 +1427,19 @@ export async function judgeToFile(
     void wordCues(text, link)
       .then((cues) => measureSpeech(link, timed.dialogue, plan, cues))
       .catch(() => null);
+  // A track of another language or cut than the subtitle's (a French track
+  // on a MULTI release) can fail to place a subtitle the speech still can.
+  if (!plan && mode === 'on') {
+    logger.info(
+      {
+        fileKey: link.fileKey.slice(0, 12),
+        track: subtitleLogId(link.subtitleUrl),
+      },
+      'the file’s own subtitle can’t place it: trying its audio'
+    );
+    const heard = await bySpeech();
+    if (heard.body !== null || heard.outcome === 'in-time') return heard;
+  }
   if (!plan) {
     logger.debug(
       {
