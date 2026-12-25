@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from 'express';
 import {
   Cache,
+  cleanSubtitle,
   convertSubtitle,
   createLogger,
   createSyncLink,
@@ -246,6 +247,15 @@ async function subtitleHandler(req: Request, res: Response) {
     }
     let aheadTranslation: string | undefined;
     if (started) aheadTranslation = made ? 'finished' : 'not ready';
+    // Ads, credits and translator cards out of what is served, once timed;
+    // hearing-impaired tags too, unless the track is the hearing-impaired one.
+    // Not a stand-in or a translation still being made.
+    const cleaned =
+      failure === 'temporary'
+        ? null
+        : cleanSubtitle(retimed ?? fetched.raw, {
+            hearingImpaired: !!track.hearingImpaired,
+          });
     let syncVerdict = 'off';
     if (sync && failure === 'temporary') syncVerdict = 'not final';
     else if (sync && timedOut) syncVerdict = 'file timings still loading';
@@ -262,12 +272,14 @@ async function subtitleHandler(req: Request, res: Response) {
         reference: judged?.reference,
         lines: judged?.lines,
         plan: judged?.plan,
+        adsRemoved: cleaned?.adsRemoved || undefined,
+        tagsRemoved: cleaned?.tagsRemoved || undefined,
         ms: Date.now() - startedAt,
       },
       'served a subtitle'
     );
     converted = convertSubtitle(
-      retimed ?? fetched.raw,
+      cleaned?.text ?? retimed ?? fetched.raw,
       subtitleExtensionOf(track.url),
       to
     );

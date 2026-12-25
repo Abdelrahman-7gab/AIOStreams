@@ -32,6 +32,7 @@ import {
 import { applyPlan, readTimes, type TimedBody } from './retime.js';
 import { checkParts, MAX_EXTRA, partsWanting, rankSubtitles } from './rank.js';
 import { readMovieHash } from './movie-hash.js';
+import { planSteps } from './steps.js';
 import { pickReference, readFileTimings } from './timings.js';
 
 const logger = createLogger('subsync');
@@ -969,6 +970,42 @@ async function englishFor(
   return null;
 }
 
+/**
+ * A translated subtitle no plan placed, tried once more as one whose delay
+ * jumps in steps (ad breaks) against the tracks trusted for it: kept only when
+ * it then sits within a second of each of them throughout. Logged either way.
+ */
+function stepsFor(
+  timed: TimedBody,
+  trusted: Span[][],
+  link: SyncLink,
+  against: string
+): RetimePlan | null {
+  const started = Date.now();
+  let plan: ReturnType<typeof planSteps> = null;
+  try {
+    plan = planSteps(timed.spans, trusted);
+  } catch {
+    plan = null;
+  }
+  logger.info(
+    {
+      fileKey: link.fileKey.slice(0, 12),
+      track: subtitleLogId(link.subtitleUrl),
+      against,
+      tracks: trusted.length,
+      steps: plan?.steps,
+      delays: plan?.parts.map((p) => p.delayMs),
+      matched: plan ? Math.round(plan.matched * 100) / 100 : undefined,
+      ms: Date.now() - started,
+    },
+    plan
+      ? 'timed a translated subtitle in steps (ad breaks): within a second of every trusted track'
+      : 'a translated subtitle doesn’t fit in steps either: left as it was'
+  );
+  return plan;
+}
+
 /** `text` against the file `link` names: the retimed text, if any, and how it came out. */
 export async function judgeToFile(
   text: string,
@@ -1000,7 +1037,7 @@ export async function judgeToFile(
     if (!speech) return none;
     const match = planFromSpeech(speech, timed.spans);
     let plan = match.plan;
-    let by: 'speech' | 'words' | 'english subtitle' | 'nothing' = plan
+    let by: 'speech' | 'words' | 'english subtitle' | 'steps' | 'nothing' = plan
       ? 'speech'
       : 'nothing';
     const listedEnglish = async () =>
@@ -1009,6 +1046,12 @@ export async function judgeToFile(
           .get(link.fileKey)
           .catch(() => undefined)
       )?.some((l) => l.english && l.url === link.subtitleUrl) ?? false;
+    const listedOther = async () =>
+      (
+        await listedSubtitles()
+          .get(link.fileKey)
+          .catch(() => undefined)
+      )?.some((l) => !l.english && l.url === link.subtitleUrl) ?? false;
     const byWords = async (heard: SpeechStretch[] | null) => {
       if (!heard) return null;
       const found = planFromWords(
@@ -1047,6 +1090,18 @@ export async function judgeToFile(
         const english = await englishFor(link, heard);
         plan = english ? planRetime(english, timed.spans) : null;
         if (plan) by = 'english subtitle';
+      }
+    }
+    // A translation nothing placed, or only doubtfully: maybe its delay jumps
+    // in steps (ad breaks), which one delay or a split can't follow.
+    if (!plan && (await listedOther())) {
+      const english = await englishFor(link, null);
+      const steps = english
+        ? stepsFor(timed, [english], link, 'english subtitle')
+        : null;
+      if (steps) {
+        plan = steps;
+        by = 'steps';
       }
     }
     // A stretched or many-part plan for an English subtitle checked part by
@@ -1107,7 +1162,24 @@ export async function judgeToFile(
     return { ...planned(timed, plan, link, 'speech'), provisional };
   }
   const why: PlanNote[] = [];
-  const plan = planRetime(reference, timed.spans, why);
+  let plan = planRetime(reference, timed.spans, why);
+  // A translation the file's track can't place: maybe its delay jumps in steps
+  // (ad breaks). Kept only within a second of the file's track and the synced
+  // English alike.
+  const listed = !plan
+    ? await listedSubtitles()
+        .get(link.fileKey)
+        .catch(() => undefined)
+    : undefined;
+  if (listed?.some((l) => !l.english && l.url === link.subtitleUrl)) {
+    const english = await englishFor(link, null);
+    plan = stepsFor(
+      timed,
+      [reference, ...(english ? [english] : [])],
+      link,
+      english ? 'file subtitle and english subtitle' : 'file subtitle'
+    );
+  }
   // Only to measure: a file with its own track never needs its speech.
   if (mode === 'measure' && !alreadyMeasured(link))
     void wordCues(text, link)
