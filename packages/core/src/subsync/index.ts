@@ -11,3 +11,4 @@ export {
   type Opening,
   type PlayedFile,
 } from './played.js';
+export { cleanSubtitle, type CleanedSubtitle } from './clean.js';
